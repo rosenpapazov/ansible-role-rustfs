@@ -1,0 +1,9 @@
+---
+
+# Packages required on the managed hosts (xfsprogs: data disks, unzip/tar: release archives)
+__rustfs_packages:
+  - "xfsprogs"
+  - "unzip"
+  - "tar"
+
+...
