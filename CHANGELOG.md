@@ -5,6 +5,18 @@ and the role uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-28
+
+No changes to the role itself.
+
+### Added
+
+- GitHub release with the changelog notes for every tag, also on demand for an existing tag.
+
+### Changed
+
+- CI skips commits that only change documentation (`README.md`, `CHANGELOG.md`) or repository tooling under `.github/`.
+
 ## [1.0.0] - 2026-11-28
 
 First public release as `rosenpapazov.rustfs` on Ansible Galaxy.
@@ -28,5 +40,6 @@ First public release as `rosenpapazov.rustfs` on Ansible Galaxy.
 - The load balancer integration (HAProxy, nginx, keepalived) of the internal predecessor of this role. Put any load balancer in
   front of the nodes instead, see the README.
 
-[Unreleased]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/rosenpapazov/ansible-role-rustfs/releases/tag/v1.0.0
