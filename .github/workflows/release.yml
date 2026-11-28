@@ -1,0 +1,30 @@
+---
+name: "Release"
+
+"on":
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: "read"
+
+jobs:
+  galaxy:
+    name: "Import into Ansible Galaxy"
+    runs-on: "ubuntu-24.04"
+    steps:
+      - name: "Set up Python"
+        uses: "actions/setup-python@v5"
+        with:
+          python-version: "3.13"
+
+      - name: "Install ansible-core"
+        run: "pip install 'ansible-core>=2.18.12'"
+
+      - name: "Trigger the Galaxy import"
+        run: >-
+          ansible-galaxy role import
+          --api-key "${{ secrets.GALAXY_API_KEY }}"
+          --branch "${{ github.ref_name }}"
+          "${{ github.repository_owner }}" "${{ github.event.repository.name }}"
