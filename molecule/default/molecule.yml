@@ -51,6 +51,8 @@ provisioner:
         controller_secrets_dir: "${MOLECULE_EPHEMERAL_DIRECTORY}/secrets"
         # Shared with the podman harness, so the release downloads are cached once
         rustfs_src_dir: "${MOLECULE_PROJECT_DIRECTORY}/tests/files"
+        # Authenticated GitHub API calls (CI passes the workflow token); anonymous calls share 60 requests/hour per IP
+        rustfs_github_token: "{{ lookup('ansible.builtin.env', 'GITHUB_TOKEN', default='') }}"
         rustfs_version: "1.0.7"
         rustfs_rc_version: "v0.1.38"
         # Rootless podman cannot remount /proc/sys and /sys/fs/cgroup read-only (status 226/NAMESPACE)
