@@ -5,6 +5,10 @@ and the role uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-11-28
+
+No changes to the role itself.
+
 ### Changed
 
 - README: correct the proxy header behaviour of RustFS 1.0.7 (`X-Forwarded-For` handling, when HTTP 400 is returned, trusted proxy options).
@@ -44,6 +48,7 @@ First public release as `rosenpapazov.rustfs` on Ansible Galaxy.
 - The load balancer integration (HAProxy, nginx, keepalived) of the internal predecessor of this role. Put any load balancer in
   front of the nodes instead, see the README.
 
-[Unreleased]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/rosenpapazov/ansible-role-rustfs/releases/tag/v1.0.0
