@@ -1,0 +1,8 @@
+.ansible
+.vscode
+tests/.cache
+tests/.vault-pass
+tests/secrets/
+tests/files/
+molecule/**/.cache/
+.vault-pass
