@@ -1,0 +1,153 @@
+---
+# Pure computation from the inventory: the result is identical on every host and independent of --limit.
+
+- name: "Cluster facts | Set server pools"
+  ansible.builtin.set_fact:
+    __rustfs_pools: >-
+      {{
+        (rustfs_pools | map(attribute='hosts') | map('list') | list)
+        if rustfs_pools | length > 0
+        else [rustfs_cluster_hosts | list]
+      }}
+
+- name: "Cluster facts | Set cluster hosts"
+  ansible.builtin.set_fact:
+    __rustfs_cluster_hosts: "{{ __rustfs_pools | flatten }}"
+
+- name: "Cluster facts | Validate cluster hosts and pools"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_cluster_hosts | length > 0
+      - __rustfs_cluster_hosts | unique | length == __rustfs_cluster_hosts | length
+      - inventory_hostname in __rustfs_cluster_hosts
+      - __rustfs_pools | map('length') | select('in', [2, 3]) | list | length == 0
+    quiet: true
+    fail_msg: >-
+      Cluster hosts must be unique, the host {{ inventory_hostname }} must be a member of the cluster
+      (rustfs_cluster_group / rustfs_pools) and every pool needs either 1 host or at least 4 hosts.
+
+- name: "Cluster facts | Set node names"
+  ansible.builtin.set_fact:
+    __rustfs_node_names: >-
+      {{
+        dict(
+          __rustfs_cluster_hosts | zip(
+            range(1, __rustfs_cluster_hosts | length + 1)
+            | map('string')
+            | map('regex_replace', '^', rustfs_hostname_prefix)
+          )
+        )
+      }}
+
+- name: "Cluster facts | Reset node addresses"
+  ansible.builtin.set_fact:
+    __rustfs_node_addresses: {}
+
+# rustfs_node_address and ansible_host of the other nodes can only be read from hostvars (inventory variables),
+# where they are legitimately optional.
+- name: "Cluster facts | Collect node addresses"
+  loop: "{{ __rustfs_cluster_hosts }}"
+  loop_control:
+    loop_var: __rustfs_host
+  ansible.builtin.set_fact:
+    __rustfs_node_addresses: >-
+      {{
+        __rustfs_node_addresses | combine({
+          __rustfs_host: (
+            hostvars[__rustfs_host]['rustfs_node_address'] | d('', true)
+            or hostvars[__rustfs_host]['ansible_host'] | d(__rustfs_host, true)
+          )
+        })
+      }}
+
+- name: "Cluster facts | Validate node addresses"
+  loop: "{{ __rustfs_node_addresses | dict2items }}"
+  loop_control:
+    loop_var: __rustfs_node
+    label: "{{ __rustfs_node['key'] }}"
+  ansible.builtin.assert:
+    that:
+      - >-
+        __rustfs_node['value'] is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+        or __rustfs_node['value'] is match('^[0-9a-fA-F:]*:[0-9a-fA-F:.]*$')
+    quiet: true
+    fail_msg: >-
+      Cannot determine the IP address of {{ __rustfs_node['key'] }} (got '{{ __rustfs_node['value'] }}').
+      Set rustfs_node_address for this host in the inventory.
+
+- name: "Cluster facts | Set host specific facts"
+  ansible.builtin.set_fact:
+    __rustfs_node_name: "{{ __rustfs_node_names[inventory_hostname] }}"
+    __rustfs_first_node: "{{ inventory_hostname == __rustfs_cluster_hosts[0] }}"
+    __rustfs_scheme: "{{ 'https' if rustfs_tls_mode != 'none' else 'http' }}"
+    __rustfs_disk_paths: "{{ rustfs_disks | map(attribute='path') | list }}"
+
+- name: "Cluster facts | Validate data disk paths"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_disk_paths | length > 0
+      - __rustfs_disk_paths | length == rustfs_disks | length
+      - __rustfs_disk_paths | unique | length == __rustfs_disk_paths | length
+      - __rustfs_disk_paths | reject('match', '^/[^/]') | list | length == 0
+      - >-
+        __rustfs_disk_paths | length == 1
+        or (
+          __rustfs_disk_paths | select('match', '^.*[^0-9][0-9]+$') | list | length == __rustfs_disk_paths | length
+          and __rustfs_disk_paths | map('regex_replace', '[0-9]+$', '') | unique | length == 1
+          and __rustfs_disk_paths | map('regex_replace', '^.*[^0-9]', '') | map('int') | list == range(0, __rustfs_disk_paths | length) | list
+        )
+    quiet: true
+    fail_msg: >-
+      rustfs_disks needs at least one disk with a unique absolute path. With several disks the paths must be
+      <prefix><N> with N counting from 0 without gaps (e.g. /data/rustfs0, /data/rustfs1), got {{ __rustfs_disk_paths }}.
+
+- name: "Cluster facts | Set disk pattern"
+  ansible.builtin.set_fact:
+    __rustfs_disk_pattern: >-
+      {{
+        __rustfs_disk_paths[0]
+        if __rustfs_disk_paths | length == 1
+        else '%s{0...%d}' | format(__rustfs_disk_paths[0] | regex_replace('[0-9]+$', ''), __rustfs_disk_paths | length - 1)
+      }}
+
+- name: "Cluster facts | Validate identical data disks on all cluster nodes"
+  loop: "{{ __rustfs_cluster_hosts }}"
+  loop_control:
+    loop_var: __rustfs_peer
+  ansible.builtin.assert:
+    that:
+      - hostvars[__rustfs_peer]['rustfs_disks'] | d(rustfs_disks) | map(attribute='path') | list == __rustfs_disk_paths
+    quiet: true
+    fail_msg: >-
+      RUSTFS_VOLUMES is shared by all nodes, so every node needs the same data disk paths.
+      {{ __rustfs_peer }} has {{ hostvars[__rustfs_peer]['rustfs_disks'] | d(rustfs_disks) | map(attribute='path') | list }},
+      this node has {{ __rustfs_disk_paths }}.
+
+- name: "Cluster facts | Set RUSTFS_VOLUMES"
+  ansible.builtin.set_fact:
+    __rustfs_volumes: >-
+      {%- if rustfs_volumes != '' -%}
+      {{ rustfs_volumes }}{%- else -%}
+      {%- set ns = namespace(start=1, items=[]) -%}
+      {%- for pool in __rustfs_pools -%}
+      {%- set last = ns.start + pool | length - 1 -%}
+      {%- if __rustfs_pools | length == 1 and pool | length == 1 -%}
+      {%- set item = __rustfs_disk_pattern -%}
+      {%- elif pool | length == 1 -%}
+      {%- set item = '%s://%s%d:%d%s' | format(__rustfs_scheme, rustfs_hostname_prefix, ns.start, rustfs_port | int, __rustfs_disk_pattern) -%}
+      {%- else -%}
+      {%- set item = '%s://%s{%d...%d}:%d%s' | format(__rustfs_scheme, rustfs_hostname_prefix, ns.start, last, rustfs_port | int, __rustfs_disk_pattern) -%}
+      {%- endif -%}
+      {%- set ns.items = ns.items + [item] -%}
+      {%- set ns.start = last + 1 -%}
+      {%- endfor -%}
+      {{ ns.items | join(' ') }}{%- endif -%}
+
+# Facts of the TLS tasks. The defaults keep consumers (handlers, ready checks) working when TLS is off or tls.yml did not run.
+- name: "Cluster facts | Set default TLS CA facts"
+  when: __rustfs_tls_ca_file is not defined
+  ansible.builtin.set_fact:
+    __rustfs_tls_ca_file: ""
+    __rustfs_tls_ca_controller_file: ""
+
+...

@@ -1,0 +1,60 @@
+---
+
+- name: "Set vars | Gather facts needed by the role when they are missing"
+  when:
+    - >-
+      ansible_facts['distribution'] is not defined
+      or ansible_facts['architecture'] is not defined
+      or ansible_facts['pkg_mgr'] is not defined
+      or ansible_facts['mounts'] is not defined
+  ansible.builtin.setup:
+    gather_subset:
+      - min
+      - hardware
+      - network
+
+- name: "Set vars | Validate the operating system and architecture"
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] in ['Debian', 'RedHat']
+      - >-
+        ansible_facts['os_family'] != 'Debian'
+        or (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_version'] in ['22.04', '24.04', '26.04'])
+      - ansible_facts['os_family'] != 'RedHat' or ansible_facts['distribution_major_version'] in ['9', '10']
+      - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+    quiet: true
+    fail_msg: >-
+      Unsupported platform {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+      ({{ ansible_facts['architecture'] }}). Supported are Ubuntu 22.04, 24.04 and 26.04 and RHEL family 9 and 10 on x86_64 and aarch64.
+
+- name: "Set vars | Load OS specific variables"
+  ansible.builtin.include_vars:
+    file: "{{ lookup('ansible.builtin.first_found', __rustfs_first_found_params) }}"
+  vars:
+    __rustfs_first_found_params:
+      files:
+        - "{{ ansible_facts['distribution'] }}.yml"
+        - "{{ ansible_facts['os_family'] }}.yml"
+      paths:
+        - "vars"
+
+- name: "Set vars | Map architecture to release asset names and set the login shell"
+  ansible.builtin.set_fact:
+    __rustfs_asset_arch: "{{ {'x86_64': 'x86_64', 'aarch64': 'aarch64'}[ansible_facts['architecture']] }}"
+    __rustfs_rc_asset_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+    __rustfs_nologin_shell: "{{ '/usr/sbin/nologin' if ansible_facts['os_family'] == 'Debian' else '/sbin/nologin' }}"
+
+- name: "Set vars | Make sure all hosts share one architecture when binaries are staged on the controller"
+  run_once: true
+  when:
+    - rustfs_install_method == 'controller'
+    - ansible_play_hosts | length > 1
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts | map('extract', hostvars, ['__rustfs_asset_arch']) | unique | length == 1
+    quiet: true
+    fail_msg: >-
+      rustfs_install_method 'controller' stages one binary for all hosts, but the play hosts have different CPU architectures.
+      Use rustfs_install_method 'remote' or run the role per architecture.
+
+...

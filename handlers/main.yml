@@ -1,0 +1,24 @@
+---
+
+- name: "Restart RustFS service (parallel)"
+  listen: "Restart RustFS service"
+  when:
+    - rustfs_restart_strategy == 'parallel'
+    - ansible_facts['services']['rustfs.service'] is defined
+    - ansible_facts['services']['rustfs.service']['state'] == 'running'
+  ansible.builtin.systemd_service:
+    name: "rustfs.service"
+    state: restarted
+    daemon_reload: true
+    no_block: true
+
+# One node at a time: every iteration restarts a single node and waits for it before the next one is touched.
+- name: "Restart RustFS service (rolling)"
+  listen: "Restart RustFS service"
+  when: rustfs_restart_strategy == 'rolling'
+  loop: "{{ ansible_play_hosts }}"
+  loop_control:
+    loop_var: __rustfs_roll_node
+  ansible.builtin.include_tasks: "restart-rolling.yml"
+
+...

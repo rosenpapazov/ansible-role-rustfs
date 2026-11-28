@@ -1,0 +1,227 @@
+---
+# Generic installer for a GitHub release binary (RustFS and rc).
+#
+# Inputs (task vars of the include):
+#   __rustfs_bin_name          short name, e.g. "rustfs" or "rc"
+#   __rustfs_bin_path          installation path on the managed hosts
+#   __rustfs_bin_version       requested version: "latest" or a pinned version (a leading "v" is ignored)
+#   __rustfs_bin_api_url       GitHub API URL of the repository
+#   __rustfs_bin_download_url  base URL of the release downloads
+#   __rustfs_bin_tag_prefix    prefix of the release tags ("" for RustFS, "v" for rc)
+#   __rustfs_bin_asset         release asset file name (may reference __rustfs_bin_target)
+#   __rustfs_bin_archive_type  "zip" or "tar.gz"
+#   __rustfs_bin_member        file name of the binary inside the archive
+#   __rustfs_bin_is_service    true for RustFS: downgrade guard and restart notification
+#   __rustfs_bin_notify        list of handler topics to notify when the binary changes
+
+- name: "Install binary | Detect the installed version: {{ __rustfs_bin_name }}"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: __rustfs_bin_version_output
+  ansible.builtin.command:
+    cmd: "{{ __rustfs_bin_path }} --version"
+
+- name: "Install binary | Set the installed and requested version: {{ __rustfs_bin_name }}"
+  ansible.builtin.set_fact:
+    __rustfs_bin_current: >-
+      {{
+        (__rustfs_bin_version_output['stdout_lines'][0].split()[1] | regex_replace('^v', ''))
+        if __rustfs_bin_version_output['rc'] == 0
+        and __rustfs_bin_version_output['stdout_lines'] | length > 0
+        and __rustfs_bin_version_output['stdout_lines'][0].split() | length > 1
+        else ''
+      }}
+    __rustfs_bin_wanted: "{{ __rustfs_bin_version | regex_replace('^v', '') }}"
+
+- name: "Install binary | Get the release from GitHub: {{ __rustfs_bin_name }}"
+  when: >-
+    __rustfs_bin_wanted == 'latest'
+    or ansible_play_hosts | map('extract', hostvars, ['__rustfs_bin_current']) | list | difference([__rustfs_bin_wanted]) | length > 0
+  run_once: true
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  no_log: "{{ rustfs_github_token != '' }}"
+  register: __rustfs_bin_release
+  retries: 5
+  delay: 5
+  until: __rustfs_bin_release is succeeded
+  ansible.builtin.uri:
+    url: >-
+      {{ __rustfs_bin_api_url }}/releases/{{ 'latest' if __rustfs_bin_wanted == 'latest'
+      else 'tags/' + __rustfs_bin_tag_prefix + __rustfs_bin_wanted }}
+    headers: >-
+      {{
+        {'Accept': 'application/vnd.github+json'}
+        | combine({'Authorization': 'Bearer ' + rustfs_github_token} if rustfs_github_token != '' else {})
+      }}
+    return_content: true
+    status_code:
+      - 200
+      - 404
+
+- name: "Install binary | Fail when the release does not exist: {{ __rustfs_bin_name }}"
+  when:
+    - __rustfs_bin_release['status'] is defined
+    - __rustfs_bin_release['status'] == 404
+  run_once: true
+  ansible.builtin.fail:
+    msg: >-
+      The {{ __rustfs_bin_name }} release {{ __rustfs_bin_wanted }} does not exist at {{ __rustfs_bin_api_url }}. Please check the version.
+
+- name: "Install binary | Set the target version: {{ __rustfs_bin_name }}"
+  ansible.builtin.set_fact:
+    __rustfs_bin_target: >-
+      {{
+        (__rustfs_bin_release['json']['tag_name'] | regex_replace('^' + __rustfs_bin_tag_prefix, ''))
+        if __rustfs_bin_release['json'] is defined
+        else __rustfs_bin_wanted
+      }}
+
+- name: "Install binary | Set the update state: {{ __rustfs_bin_name }}"
+  ansible.builtin.set_fact:
+    __rustfs_bin_update: "{{ __rustfs_bin_current != __rustfs_bin_target }}"
+    __rustfs_bin_asset_name: "{{ __rustfs_bin_asset }}"
+
+- name: "Install binary | Check if any host needs an update: {{ __rustfs_bin_name }}"
+  ansible.builtin.set_fact:
+    __rustfs_bin_any_update: "{{ ansible_play_hosts | map('extract', hostvars, ['__rustfs_bin_update']) | select | list | length > 0 }}"
+
+- name: "Install binary | Fail when the pending version is older than the installed one: {{ __rustfs_bin_name }}"
+  when:
+    - __rustfs_bin_is_service | bool
+    - not rustfs_allow_downgrade | bool
+    - __rustfs_bin_current != ''
+    - __rustfs_bin_current is version(__rustfs_bin_target, '>')
+  ansible.builtin.fail:
+    msg: >-
+      The {{ __rustfs_bin_name }} version {{ __rustfs_bin_target }} is older than the installed version {{ __rustfs_bin_current }}.
+      Set rustfs_allow_downgrade to true to allow a downgrade.
+
+- name: "Install binary | Prepare the download: {{ __rustfs_bin_name }}"
+  when: __rustfs_bin_any_update | bool
+  block:
+    - name: "Install binary | Check the release asset: {{ __rustfs_bin_name }}"
+      run_once: true
+      ansible.builtin.assert:
+        that:
+          - __rustfs_bin_release['json'] is defined
+          - __rustfs_bin_asset_name in __rustfs_bin_release['json']['assets'] | map(attribute='name') | list
+        quiet: true
+        fail_msg: >-
+          The release {{ __rustfs_bin_target }} of {{ __rustfs_bin_name }} has no asset {{ __rustfs_bin_asset_name }}
+          (architecture or libc not published?).
+
+    - name: "Install binary | Set the download details of: {{ __rustfs_bin_name }}"
+      ansible.builtin.set_fact:
+        __rustfs_bin_url: "{{ __rustfs_bin_download_url }}/{{ __rustfs_bin_tag_prefix }}{{ __rustfs_bin_target }}/{{ __rustfs_bin_asset_name }}"
+        __rustfs_bin_checksum: >-
+          {{
+            __rustfs_bin_release['json']['assets']
+            | selectattr('name', 'in', [__rustfs_bin_asset_name])
+            | map(attribute='digest', default='')
+            | first
+            | d('', true)
+          }}
+        __rustfs_bin_stage_dir: "{{ rustfs_src_dir }}/{{ __rustfs_bin_asset_name | regex_replace('\\.(zip|tar\\.gz)$', '') }}"
+        __rustfs_bin_remote_dir: "/var/tmp/{{ __rustfs_bin_asset_name | regex_replace('\\.(zip|tar\\.gz)$', '') }}"
+
+    - name: "Install binary | Stage on the Ansible controller: {{ __rustfs_bin_name }}"
+      when: rustfs_install_method == 'controller'
+      run_once: true
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      block:
+        - name: "Install binary | Make sure the staging directory exists: {{ __rustfs_bin_name }}"
+          ansible.builtin.file:
+            path: "{{ __rustfs_bin_stage_dir }}"
+            state: directory
+            mode: 'u=rwX,g=rX,o=rX'
+
+        - name: "Install binary | Check if the binary is already staged: {{ __rustfs_bin_name }}"
+          register: __rustfs_bin_staged
+          ansible.builtin.stat:
+            path: "{{ __rustfs_bin_stage_dir }}/{{ __rustfs_bin_member }}"
+
+        - name: "Install binary | Download and extract on the controller: {{ __rustfs_bin_name }}"
+          when: not __rustfs_bin_staged['stat']['exists']
+          block:
+            - name: "Install binary | Download the archive on the controller: {{ __rustfs_bin_name }}"
+              ansible.builtin.get_url:
+                url: "{{ __rustfs_bin_url }}"
+                dest: "{{ __rustfs_bin_stage_dir }}/{{ __rustfs_bin_asset_name }}"
+                checksum: "{{ __rustfs_bin_checksum }}"
+                mode: 'u=rw,g=r,o=r'
+                timeout: 120
+
+            - name: "Install binary | Extract the archive on the controller: {{ __rustfs_bin_name }}"
+              ansible.builtin.unarchive:
+                src: "{{ __rustfs_bin_stage_dir }}/{{ __rustfs_bin_asset_name }}"
+                dest: "{{ __rustfs_bin_stage_dir }}"
+                remote_src: true
+                creates: "{{ __rustfs_bin_stage_dir }}/{{ __rustfs_bin_member }}"
+
+            - name: "Install binary | Remove the archive from the controller: {{ __rustfs_bin_name }}"
+              ansible.builtin.file:
+                path: "{{ __rustfs_bin_stage_dir }}/{{ __rustfs_bin_asset_name }}"
+                state: absent
+
+- name: "Install binary | Copy from the controller to the host: {{ __rustfs_bin_name }}"
+  when:
+    - __rustfs_bin_update | bool
+    - rustfs_install_method == 'controller'
+  notify: "{{ __rustfs_bin_notify }}"
+  ansible.builtin.copy:
+    src: "{{ __rustfs_bin_stage_dir }}/{{ __rustfs_bin_member }}"
+    dest: "{{ __rustfs_bin_path }}"
+    owner: "root"
+    group: "root"
+    mode: 'u=rwx,g=rx,o=rx'
+
+- name: "Install binary | Download and install on the host: {{ __rustfs_bin_name }}"
+  when:
+    - __rustfs_bin_update | bool
+    - rustfs_install_method == 'remote'
+  block:
+    - name: "Install binary | Make sure the temporary directory exists: {{ __rustfs_bin_name }}"
+      ansible.builtin.file:
+        path: "{{ __rustfs_bin_remote_dir }}"
+        state: directory
+        owner: "root"
+        group: "root"
+        mode: 'u=rwx,g=,o='
+
+    - name: "Install binary | Download the archive on the host: {{ __rustfs_bin_name }}"
+      ansible.builtin.get_url:
+        url: "{{ __rustfs_bin_url }}"
+        dest: "{{ __rustfs_bin_remote_dir }}/{{ __rustfs_bin_asset_name }}"
+        checksum: "{{ __rustfs_bin_checksum }}"
+        mode: 'u=rw,g=,o='
+        timeout: 120
+
+    - name: "Install binary | Extract the archive on the host: {{ __rustfs_bin_name }}"
+      when: not ansible_check_mode
+      ansible.builtin.unarchive:
+        src: "{{ __rustfs_bin_remote_dir }}/{{ __rustfs_bin_asset_name }}"
+        dest: "{{ __rustfs_bin_remote_dir }}"
+        remote_src: true
+
+    - name: "Install binary | Install the binary on the host: {{ __rustfs_bin_name }}"
+      when: not ansible_check_mode
+      notify: "{{ __rustfs_bin_notify }}"
+      ansible.builtin.copy:
+        src: "{{ __rustfs_bin_remote_dir }}/{{ __rustfs_bin_member }}"
+        dest: "{{ __rustfs_bin_path }}"
+        remote_src: true
+        owner: "root"
+        group: "root"
+        mode: 'u=rwx,g=rx,o=rx'
+
+    - name: "Install binary | Remove the temporary directory: {{ __rustfs_bin_name }}"
+      ansible.builtin.file:
+        path: "{{ __rustfs_bin_remote_dir }}"
+        state: absent
+
+...

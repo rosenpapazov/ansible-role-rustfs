@@ -1,0 +1,58 @@
+# {{ ansible_managed }}
+[Unit]
+Description=RustFS Object Storage Server
+Documentation=https://docs.rustfs.com/
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor={{ __rustfs_disk_paths | join(' ') }}
+
+[Service]
+Type=notify
+NotifyAccess=main
+User={{ rustfs_user }}
+Group={{ rustfs_group }}
+WorkingDirectory=/usr/local
+EnvironmentFile=-{{ rustfs_conf_path }}
+ExecStart={{ rustfs_bin_path }} $RUSTFS_VOLUMES
+
+LimitNOFILE=1048576
+LimitNPROC=32768
+TasksMax=infinity
+
+Restart=always
+RestartSec=10s
+
+OOMScoreAdjust=-1000
+SendSIGKILL=no
+
+TimeoutStartSec=120s
+TimeoutStopSec=30s
+
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+{% if rustfs_unit_protect_kernel | bool %}
+ProtectKernelTunables=true
+{% endif %}
+ProtectKernelModules=true
+{% if rustfs_unit_protect_kernel | bool %}
+ProtectControlGroups=true
+{% endif %}
+RestrictSUIDSGID=true
+RestrictRealtime=true
+ProtectSystem=strict
+ReadWritePaths={{ __rustfs_disk_paths | join(' ') }}{% if rustfs_log_dir != '' %} {{ rustfs_log_dir }}{% endif %}
+
+{% if rustfs_log_dir != '' %}
+StandardOutput=append:{{ rustfs_log_dir }}/rustfs-stdout.log
+StandardError=append:{{ rustfs_log_dir }}/rustfs-stderr.log
+{% else %}
+StandardOutput=journal
+StandardError=journal
+{% endif %}
+SyslogIdentifier=rustfs
+
+[Install]
+WantedBy=multi-user.target

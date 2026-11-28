@@ -1,0 +1,47 @@
+---
+
+- name: "Install | Prepare the data disks and directories"
+  ansible.builtin.include_tasks: "disks.yml"
+
+- name: "Install | Install the RustFS binary"
+  ansible.builtin.include_tasks: "install-binary.yml"
+  vars:
+    __rustfs_bin_name: "rustfs"
+    __rustfs_bin_path: "{{ rustfs_bin_path }}"
+    __rustfs_bin_version: "{{ rustfs_version }}"
+    __rustfs_bin_api_url: "{{ rustfs_github_api_url }}"
+    __rustfs_bin_download_url: "{{ rustfs_github_download_url }}"
+    __rustfs_bin_tag_prefix: ""
+    __rustfs_bin_asset: "rustfs-linux-{{ __rustfs_asset_arch }}-{{ rustfs_libc }}-v{{ __rustfs_bin_target }}.zip"
+    __rustfs_bin_archive_type: "zip"
+    __rustfs_bin_member: "rustfs"
+    __rustfs_bin_is_service: true
+    __rustfs_bin_notify:
+      - "Restart RustFS service"
+
+- name: "Install | Install the rc binary"
+  ansible.builtin.include_tasks: "install-binary.yml"
+  vars:
+    __rustfs_bin_name: "rc"
+    __rustfs_bin_path: "{{ rustfs_rc_bin_path }}"
+    __rustfs_bin_version: "{{ rustfs_rc_version }}"
+    __rustfs_bin_api_url: "{{ rustfs_rc_github_api_url }}"
+    __rustfs_bin_download_url: "{{ rustfs_rc_github_download_url }}"
+    __rustfs_bin_tag_prefix: "v"
+    __rustfs_bin_asset: "rustfs-cli-linux-{{ __rustfs_rc_asset_arch }}-v{{ __rustfs_bin_target }}.tar.gz"
+    __rustfs_bin_archive_type: "tar.gz"
+    __rustfs_bin_member: "rc"
+    __rustfs_bin_is_service: false
+    __rustfs_bin_notify: []
+
+- name: "Install | Create the RustFS systemd service file"
+  notify: "Restart RustFS service"
+  ansible.builtin.template:
+    src: "rustfs.service.j2"
+    dest: "/etc/systemd/system/rustfs.service"
+    owner: "root"
+    group: "root"
+    mode: 'u=rw,g=r,o=r'
+    backup: true
+
+...

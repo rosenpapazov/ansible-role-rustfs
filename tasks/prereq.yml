@@ -1,0 +1,103 @@
+---
+
+- name: "Prereq | Set OS and architecture specific variables"
+  ansible.builtin.include_tasks: "set-vars.yml"
+
+- name: "Prereq | Collect services info"
+  ansible.builtin.service_facts:
+
+- name: "Prereq | Validate enumerated variables"
+  run_once: true
+  loop:
+    - name: "rustfs_tls_mode"
+      value: "{{ rustfs_tls_mode }}"
+      allowed:
+        - "none"
+        - "self-signed"
+        - "provided"
+    - name: "rustfs_install_method"
+      value: "{{ rustfs_install_method }}"
+      allowed:
+        - "controller"
+        - "remote"
+    - name: "rustfs_restart_strategy"
+      value: "{{ rustfs_restart_strategy }}"
+      allowed:
+        - "parallel"
+        - "rolling"
+    - name: "rustfs_libc"
+      value: "{{ rustfs_libc }}"
+      allowed:
+        - "musl"
+        - "gnu"
+  loop_control:
+    loop_var: __rustfs_enum
+    label: "{{ __rustfs_enum['name'] }}"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_enum['value'] in __rustfs_enum['allowed']
+    quiet: true
+    fail_msg: "{{ __rustfs_enum['name'] }} must be one of {{ __rustfs_enum['allowed'] | join(', ') }}, got '{{ __rustfs_enum['value'] }}'."
+
+- name: "Prereq | Compute cluster facts"
+  ansible.builtin.include_tasks: "cluster-facts.yml"
+
+- name: "Prereq | Refresh the APT cache"
+  when: ansible_facts['pkg_mgr'] == 'apt'
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: "Prereq | Install required packages"
+  ansible.builtin.package:
+    name: "{{ __rustfs_packages }}"
+    state: present
+
+- name: "Prereq | Make sure the RustFS group exists"
+  ansible.builtin.group:
+    name: "{{ rustfs_group }}"
+    system: true
+    state: present
+
+- name: "Prereq | Make sure the RustFS user exists"
+  ansible.builtin.user:
+    name: "{{ rustfs_user }}"
+    group: "{{ rustfs_group }}"
+    shell: "{{ __rustfs_nologin_shell }}"
+    create_home: false
+    system: true
+    password_lock: true
+    state: present
+
+# On a host that was never converged the user and group are not created in check mode, so tasks that set the owner
+# would fail while looking them up. These facts are then empty and the tasks leave the ownership out (`d(omit, true)`).
+- name: "Prereq | Look up the RustFS user and group"
+  check_mode: false
+  changed_when: false
+  loop:
+    - "passwd"
+    - "group"
+  loop_control:
+    loop_var: "__rustfs_getent_database"
+  register: __rustfs_account_lookup
+  ansible.builtin.getent:
+    database: "{{ __rustfs_getent_database }}"
+    key: "{{ rustfs_user if __rustfs_getent_database == 'passwd' else rustfs_group }}"
+    fail_key: false
+
+- name: "Prereq | Set the ownership used by the data and TLS files"
+  ansible.builtin.set_fact:
+    __rustfs_owner: >-
+      {{
+        ''
+        if ansible_check_mode and (__rustfs_account_lookup['results'][0]['ansible_facts']['getent_passwd'][rustfs_user] | d(none)) is none
+        else rustfs_user
+      }}
+    __rustfs_owner_group: >-
+      {{
+        ''
+        if ansible_check_mode and (__rustfs_account_lookup['results'][1]['ansible_facts']['getent_group'][rustfs_group] | d(none)) is none
+        else rustfs_group
+      }}
+
+...

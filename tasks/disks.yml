@@ -1,0 +1,141 @@
+---
+# Disk handling relies on:
+# - ansible_facts['mounts'] and `lsblk` to refuse devices that back "/" or are mounted somewhere else than `path`
+# - community.general.filesystem, which fails when the device already holds another filesystem and `force` is not true
+#   (and mkfs.xfs, which is never called with -f unless `force: true`, refuses to overwrite existing signatures)
+# - the filesystem UUID (blkid) for the mount, so devices that already carry an XFS filesystem with a different label work as well
+
+- name: "Disks | Find the device backing the root filesystem"
+  ansible.builtin.set_fact:
+    __rustfs_root_device: "{{ ansible_facts['mounts'] | selectattr('mount', 'in', ['/']) | map(attribute='device') | first | d('') }}"
+
+- name: "Disks | List the root device and everything below it"
+  when: __rustfs_root_device is match('^/dev/')
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: __rustfs_root_lsblk
+  ansible.builtin.command:
+    cmd: "lsblk --noheadings --raw --inverse --output PATH {{ __rustfs_root_device }}"
+
+- name: "Disks | Resolve the real path of the data devices"
+  when: __rustfs_disk['device'] | d('') != ''
+  loop: "{{ rustfs_disks }}"
+  loop_control:
+    loop_var: __rustfs_disk
+    label: "{{ __rustfs_disk['path'] }}"
+  check_mode: false
+  changed_when: false
+  register: __rustfs_disk_realpaths
+  ansible.builtin.command:
+    cmd: "readlink --canonicalize {{ __rustfs_disk['device'] }}"
+
+- name: "Disks | Validate the data devices"
+  when: __rustfs_disk['device'] | d('') != ''
+  loop: "{{ rustfs_disks }}"
+  loop_control:
+    loop_var: __rustfs_disk
+    index_var: __rustfs_disk_index
+    label: "{{ __rustfs_disk['path'] }}"
+  vars:
+    __rustfs_disk_real: "{{ __rustfs_disk_realpaths['results'][__rustfs_disk_index]['stdout'] }}"
+    __rustfs_root_chain: "{{ (__rustfs_root_lsblk['stdout_lines'] | d([])) + [__rustfs_root_device] }}"
+    __rustfs_disk_mounts: >-
+      {{
+        ansible_facts['mounts']
+        | selectattr('device', 'in', [__rustfs_disk['device'], __rustfs_disk_real])
+        | rejectattr('mount', 'in', [__rustfs_disk['path']])
+        | map(attribute='mount')
+        | list
+      }}
+  ansible.builtin.assert:
+    that:
+      - __rustfs_disk['device'] is match('^/dev/')
+      - __rustfs_disk_real is match('^/dev/')
+      - not (__rustfs_disk_real in __rustfs_root_chain or __rustfs_disk['device'] in __rustfs_root_chain)
+      - __rustfs_disk_mounts | length == 0
+      - (__rustfs_disk['label'] | d('RUSTFS' + (__rustfs_disk_index | string))) | length <= 12
+    quiet: true
+    fail_msg: >-
+      Refusing to use {{ __rustfs_disk['device'] }} (resolved to '{{ __rustfs_disk_real }}') for {{ __rustfs_disk['path'] }}:
+      it must be a /dev/ block device, must not back "/" (root chain: {{ __rustfs_root_chain }}), must not be mounted elsewhere
+      (currently also mounted on: {{ __rustfs_disk_mounts }}) and the XFS label must have at most 12 characters.
+
+- name: "Disks | Make sure the data directories exist"
+  loop: "{{ rustfs_disks }}"
+  loop_control:
+    loop_var: __rustfs_disk
+    label: "{{ __rustfs_disk['path'] }}"
+  ansible.builtin.file:
+    path: "{{ __rustfs_disk['path'] }}"
+    state: directory
+    owner: "{{ __rustfs_owner | d(omit, true) }}"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+    mode: 'u=rwX,g=,o='
+
+- name: "Disks | Create the XFS filesystems"
+  when: __rustfs_disk['device'] | d('') != ''
+  loop: "{{ rustfs_disks }}"
+  loop_control:
+    loop_var: __rustfs_disk
+    index_var: __rustfs_disk_index
+    label: "{{ __rustfs_disk['device'] | d('') }}"
+  community.general.filesystem:
+    dev: "{{ __rustfs_disk['device'] }}"
+    fstype: "xfs"
+    opts: "{{ rustfs_disk_mkfs_opts }} -L {{ __rustfs_disk['label'] | d('RUSTFS' + (__rustfs_disk_index | string)) }}"
+    force: "{{ __rustfs_disk['force'] | d(false) | bool }}"
+    state: present
+
+- name: "Disks | Read the filesystem UUIDs"
+  when: __rustfs_disk['device'] | d('') != ''
+  loop: "{{ rustfs_disks }}"
+  loop_control:
+    loop_var: __rustfs_disk
+    label: "{{ __rustfs_disk['device'] | d('') }}"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: __rustfs_disk_uuids
+  ansible.builtin.command:
+    cmd: "blkid --output value --match-tag UUID {{ __rustfs_disk['device'] }}"
+
+- name: "Disks | Mount the data disks"
+  when:
+    - __rustfs_disk['device'] | d('') != ''
+    - __rustfs_disk_uuids['results'][__rustfs_disk_index]['stdout'] != ''
+  loop: "{{ rustfs_disks }}"
+  loop_control:
+    loop_var: __rustfs_disk
+    index_var: __rustfs_disk_index
+    label: "{{ __rustfs_disk['path'] }}"
+  ansible.posix.mount:
+    path: "{{ __rustfs_disk['path'] }}"
+    src: "UUID={{ __rustfs_disk_uuids['results'][__rustfs_disk_index]['stdout'] }}"
+    fstype: "xfs"
+    opts: "{{ rustfs_disk_mount_opts }}"
+    state: mounted
+
+- name: "Disks | Make sure the mounted data directories belong to the RustFS user"
+  when: __rustfs_disk['device'] | d('') != ''
+  loop: "{{ rustfs_disks }}"
+  loop_control:
+    loop_var: __rustfs_disk
+    label: "{{ __rustfs_disk['path'] }}"
+  ansible.builtin.file:
+    path: "{{ __rustfs_disk['path'] }}"
+    state: directory
+    owner: "{{ __rustfs_owner | d(omit, true) }}"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+    mode: 'u=rwX,g=,o='
+
+- name: "Disks | Make sure the log directory exists"
+  when: rustfs_log_dir != ''
+  ansible.builtin.file:
+    path: "{{ rustfs_log_dir }}"
+    state: directory
+    owner: "{{ __rustfs_owner | d(omit, true) }}"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+    mode: 'u=rwX,g=,o='
+
+...

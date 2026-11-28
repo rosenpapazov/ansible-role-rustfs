@@ -1,0 +1,31 @@
+---
+
+- name: "Restart rolling | Restart the RustFS service"
+  when:
+    - inventory_hostname == __rustfs_roll_node
+    - ansible_facts['services']['rustfs.service'] is defined
+    - ansible_facts['services']['rustfs.service']['state'] == 'running'
+  ansible.builtin.systemd_service:
+    name: "rustfs.service"
+    state: restarted
+    daemon_reload: true
+
+- name: "Restart rolling | Wait for the RustFS S3 API to be ready"
+  when:
+    - inventory_hostname == __rustfs_roll_node
+    - ansible_facts['services']['rustfs.service'] is defined
+    - ansible_facts['services']['rustfs.service']['state'] == 'running'
+  register: __rustfs_roll_ready
+  retries: "{{ rustfs_ready_retries | int }}"
+  delay: "{{ rustfs_ready_delay | int }}"
+  until: __rustfs_roll_ready is succeeded
+  changed_when: false
+  ansible.builtin.uri:
+    url: "{{ __rustfs_scheme }}://{{ __rustfs_node_name }}:{{ rustfs_port }}/health/ready"
+    method: GET
+    status_code: 200
+    use_proxy: false
+    validate_certs: "{{ __rustfs_tls_ca_file != '' }}"
+    ca_path: "{{ __rustfs_tls_ca_file if __rustfs_tls_ca_file != '' else omit }}"
+
+...

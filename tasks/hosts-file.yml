@@ -1,0 +1,16 @@
+---
+# Peer host names must resolve before RustFS starts, otherwise the process exits immediately.
+# The block is inserted at the top of the file so that it wins over distribution defaults like "127.0.1.1 <hostname>".
+
+- name: "Hosts file | Manage the RustFS node names in /etc/hosts"
+  ansible.builtin.blockinfile:
+    path: "/etc/hosts"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK RUSTFS NODES"
+    insertbefore: "BOF"
+    state: present
+    block: |
+      {% for host in __rustfs_cluster_hosts %}
+      {{ __rustfs_node_addresses[host] }} {{ __rustfs_node_names[host] }}
+      {% endfor %}
+
+...

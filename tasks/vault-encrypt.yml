@@ -1,0 +1,40 @@
+---
+# Write-once helper: stores __rustfs_vault_content vaulted in __rustfs_vault_file on the Ansible controller.
+# Inputs: __rustfs_vault_file (controller path), __rustfs_vault_content (str).
+# The tasks run once per play (run_once) on the controller. An existing file is never rewritten.
+
+- name: "Vault encrypt | Make sure the directory of the vaulted file exists on the Ansible controller"
+  run_once: true
+  delegate_to: localhost
+  become: false
+  ansible.builtin.file:
+    path: "{{ __rustfs_vault_file | dirname }}"
+    state: directory
+    mode: 'u=rwX,g=,o='
+
+# ansible-vault has no module; content is passed on stdin so no plaintext ever touches the disk, creates keeps it idempotent
+- name: "Vault encrypt | Encrypt content into {{ __rustfs_vault_file }}"
+  run_once: true
+  delegate_to: localhost
+  become: false
+  no_log: true
+  environment:
+    ANSIBLE_CONFIG: "{{ ansible_config_file }}"
+  ansible.builtin.command:
+    cmd: "ansible-vault encrypt --output {{ __rustfs_vault_file | quote }} -"
+    stdin: "{{ __rustfs_vault_content }}"
+    creates: "{{ __rustfs_vault_file }}"
+  register: __rustfs_vault_result
+  changed_when: __rustfs_vault_result.stdout | d('') is not search('skipped, since')
+
+- name: "Vault encrypt | Restrict permissions of {{ __rustfs_vault_file }}"
+  run_once: true
+  delegate_to: localhost
+  become: false
+  when: not ansible_check_mode
+  ansible.builtin.file:
+    path: "{{ __rustfs_vault_file }}"
+    state: file
+    mode: 'u=rw,g=,o='
+
+...

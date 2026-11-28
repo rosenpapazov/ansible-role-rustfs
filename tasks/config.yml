@@ -1,0 +1,66 @@
+---
+
+- name: "Config | Manage the RustFS node names in /etc/hosts"
+  when: rustfs_manage_hosts_file | bool
+  ansible.builtin.include_tasks: "hosts-file.yml"
+
+- name: "Config | Handle secrets"
+  ansible.builtin.include_tasks: "handle-secrets.yml"
+
+- name: "Config | Install the TLS certificates"
+  when: rustfs_tls_mode != 'none'
+  ansible.builtin.include_tasks: "tls.yml"
+
+- name: "Config | Make sure the directory of the environment file exists"
+  ansible.builtin.file:
+    path: "{{ rustfs_conf_path | dirname }}"
+    state: directory
+    owner: "root"
+    group: "root"
+    mode: 'u=rwx,g=rx,o=rx'
+
+- name: "Config | Render the RustFS environment file"
+  no_log: true
+  notify: "Restart RustFS service"
+  ansible.builtin.template:
+    src: "rustfs.env.j2"
+    dest: "{{ rustfs_conf_path }}"
+    owner: "root"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+    mode: 'u=rw,g=r,o='
+
+# A running service is restarted by the handlers here, a service that is not running yet is started below.
+# This avoids a second restart right after the first start.
+- name: "Config | Apply pending restarts"
+  ansible.builtin.meta: flush_handlers
+
+# The unit file is not installed in check mode on a host that was never converged, so there is nothing to start yet
+- name: "Config | Enable and start the RustFS service"
+  when: not ansible_check_mode or ansible_facts['services']['rustfs.service'] is defined
+  ansible.builtin.systemd_service:
+    name: "rustfs.service"
+    state: started
+    enabled: true
+    daemon_reload: true
+    no_block: true
+
+- name: "Config | Refresh the services info"
+  ansible.builtin.service_facts:
+
+- name: "Config | Wait for the RustFS S3 API to be ready"
+  when: not ansible_check_mode
+  register: __rustfs_ready
+  retries: "{{ rustfs_ready_retries | int }}"
+  delay: "{{ rustfs_ready_delay | int }}"
+  until: __rustfs_ready is succeeded
+  changed_when: false
+  check_mode: false
+  ansible.builtin.uri:
+    url: "{{ __rustfs_scheme }}://{{ __rustfs_node_name }}:{{ rustfs_port }}/health/ready"
+    method: GET
+    status_code: 200
+    use_proxy: false
+    validate_certs: "{{ __rustfs_tls_ca_file != '' }}"
+    ca_path: "{{ __rustfs_tls_ca_file if __rustfs_tls_ca_file != '' else omit }}"
+
+...

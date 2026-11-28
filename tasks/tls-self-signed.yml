@@ -1,0 +1,277 @@
+---
+# Self-signed PKI: a CA created once on the controller signs one certificate per cluster node.
+# Controller layout in rustfs_controller_tls_dir: ca.key (vaulted), ca.crt, <node>.key (vaulted), <node>.crt.
+# Private keys come from the community.crypto *_pipe modules and are vaulted straight from memory, no plaintext key is written.
+# The pipe modules regenerate on every call, so generation is gated on file existence and on checks of the existing certificates.
+# Generation is skipped in check mode (later steps need the vaulted files); installing existing files is supported.
+
+- name: "TLS self-signed | Set PKI facts"
+  ansible.builtin.set_fact:
+    __rustfs_tls_ca_key_file: "{{ rustfs_controller_tls_dir }}/ca.key"
+    __rustfs_tls_ca_crt_file: "{{ rustfs_controller_tls_dir }}/ca.crt"
+    __rustfs_tls_nodes: "{{ __rustfs_cluster_hosts | select('in', ansible_play_hosts) | list }}"
+    __rustfs_tls_extra_san_entries: >-
+      {{
+        rustfs_tls_extra_sans
+        | map('regex_replace', '^((?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*)$', 'IP:\1')
+        | map('regex_replace', '^(?!IP:|DNS:)(.+)$', 'DNS:\1')
+        | list
+      }}
+
+# Dict of inventory hostname -> list of SAN entries (IP vs DNS decided per entry above, base entries are fixed)
+- name: "TLS self-signed | Compute subject alternative names of the nodes"
+  ansible.builtin.set_fact:
+    __rustfs_tls_node_sans: |-
+      {%- set ns = namespace(sans={}) -%}
+      {%- for h in __rustfs_tls_nodes -%}
+      {%-   set base = ['DNS:' + __rustfs_node_names[h], 'DNS:localhost', 'IP:' + __rustfs_node_addresses[h], 'IP:127.0.0.1'] -%}
+      {%-   set ns.sans = dict(ns.sans, **{h: (base + __rustfs_tls_extra_san_entries) | unique | list}) -%}
+      {%- endfor -%}
+      {{ ns.sans }}
+
+- name: "TLS self-signed | Create PKI on the Ansible controller"
+  run_once: true
+  delegate_to: localhost
+  become: false
+  block:
+    - name: "TLS self-signed | Make sure the controller TLS dir exists"
+      ansible.builtin.file:
+        path: "{{ rustfs_controller_tls_dir }}"
+        state: directory
+        mode: 'u=rwX,g=,o='
+
+    - name: "TLS self-signed | Check for CA key and certificate"
+      register: __rustfs_tls_ca_stat
+      loop:
+        - "{{ __rustfs_tls_ca_key_file }}"
+        - "{{ __rustfs_tls_ca_crt_file }}"
+      loop_control:
+        loop_var: "__rustfs_tls_path"
+      ansible.builtin.stat:
+        path: "{{ __rustfs_tls_path }}"
+
+    - name: "TLS self-signed | Create the CA"
+      when:
+        - not ansible_check_mode
+        - not (__rustfs_tls_ca_stat.results[0].stat.exists and __rustfs_tls_ca_stat.results[1].stat.exists)
+      block:
+        - name: "TLS self-signed | Generate CA private key"
+          when: not __rustfs_tls_ca_stat.results[0].stat.exists
+          no_log: true
+          register: __rustfs_tls_ca_key
+          community.crypto.openssl_privatekey_pipe:
+            type: "ECC"
+            curve: "secp256r1"
+
+        - name: "TLS self-signed | Vault CA private key"
+          when: not __rustfs_tls_ca_stat.results[0].stat.exists
+          no_log: true
+          vars:
+            __rustfs_vault_file: "{{ __rustfs_tls_ca_key_file }}"
+            __rustfs_vault_content: "{{ __rustfs_tls_ca_key['privatekey'] }}"
+          ansible.builtin.include_tasks: vault-encrypt.yml
+
+        - name: "TLS self-signed | Create CA certificate signing request"
+          no_log: true
+          register: __rustfs_tls_ca_csr
+          community.crypto.openssl_csr_pipe:
+            privatekey_content: "{{ lookup('ansible.builtin.file', __rustfs_tls_ca_key_file) }}"
+            common_name: "RustFS CA"
+            basic_constraints:
+              - "CA:TRUE"
+            basic_constraints_critical: true
+            key_usage:
+              - "keyCertSign"
+              - "cRLSign"
+            key_usage_critical: true
+            create_subject_key_identifier: true
+
+        - name: "TLS self-signed | Sign CA certificate"
+          no_log: true
+          register: __rustfs_tls_ca_cert
+          community.crypto.x509_certificate_pipe:
+            provider: "selfsigned"
+            privatekey_content: "{{ lookup('ansible.builtin.file', __rustfs_tls_ca_key_file) }}"
+            csr_content: "{{ __rustfs_tls_ca_csr['csr'] }}"
+            selfsigned_not_after: "+{{ rustfs_tls_ca_validity_days }}d"
+
+        - name: "TLS self-signed | Save CA certificate"
+          ansible.builtin.copy:
+            dest: "{{ __rustfs_tls_ca_crt_file }}"
+            content: "{{ __rustfs_tls_ca_cert['certificate'] }}"
+            mode: 'u=rw,g=r,o=r'
+
+    - name: "TLS self-signed | Check the CA files again"
+      register: __rustfs_tls_ca_stat
+      loop:
+        - "{{ __rustfs_tls_ca_key_file }}"
+        - "{{ __rustfs_tls_ca_crt_file }}"
+      loop_control:
+        loop_var: "__rustfs_tls_path"
+      ansible.builtin.stat:
+        path: "{{ __rustfs_tls_path }}"
+
+    - name: "TLS self-signed | Issue node certificates"
+      when: __rustfs_tls_ca_stat.results | map(attribute='stat.exists') | min
+      block:
+        - name: "TLS self-signed | Read CA certificate information"
+          register: __rustfs_tls_ca_info
+          community.crypto.x509_certificate_info:
+            path: "{{ __rustfs_tls_ca_crt_file }}"
+
+        - name: "TLS self-signed | Check for node keys"
+          register: __rustfs_tls_key_stat
+          loop: "{{ __rustfs_tls_nodes }}"
+          loop_control:
+            loop_var: "__rustfs_tls_host"
+            label: "{{ __rustfs_node_names[__rustfs_tls_host] }}"
+          ansible.builtin.stat:
+            path: "{{ rustfs_controller_tls_dir }}/{{ __rustfs_node_names[__rustfs_tls_host] }}.key"
+
+        # A missing certificate makes the module fail, which is expected and only means "issue a new one"
+        - name: "TLS self-signed | Read node certificate information"
+          register: __rustfs_tls_crt_info
+          failed_when: false
+          loop: "{{ __rustfs_tls_nodes }}"
+          loop_control:
+            loop_var: "__rustfs_tls_host"
+            label: "{{ __rustfs_node_names[__rustfs_tls_host] }}"
+          community.crypto.x509_certificate_info:
+            path: "{{ rustfs_controller_tls_dir }}/{{ __rustfs_node_names[__rustfs_tls_host] }}.crt"
+            valid_at:
+              soon: "+30d"
+
+        # Reissue when the key or certificate is missing, the SANs differ, it expires within 30 days or the CA changed
+        - name: "TLS self-signed | Plan node certificates"
+          ansible.builtin.set_fact:
+            __rustfs_tls_plan: |-
+              {%- set ns = namespace(todo=[], new_keys=[]) -%}
+              {%- for h, k, i in __rustfs_tls_nodes | zip(__rustfs_tls_key_stat.results, __rustfs_tls_crt_info.results) -%}
+              {%-   if not k.stat.exists -%}
+              {%-     set ns.new_keys = ns.new_keys + [h] -%}
+              {%-   endif -%}
+              {%-   if (not k.stat.exists)
+                       or i.subject_alt_name is not defined
+                       or not i.valid_at.soon
+                       or (i.subject_alt_name | map('lower') | sort) != (__rustfs_tls_node_sans[h] | map('lower') | sort)
+                       or i.authority_key_identifier != __rustfs_tls_ca_info.subject_key_identifier -%}
+              {%-     set ns.todo = ns.todo + [h] -%}
+              {%-   endif -%}
+              {%- endfor -%}
+              {{ {'todo': ns.todo, 'new_keys': ns.new_keys} }}
+
+        - name: "TLS self-signed | Generate and sign node certificates"
+          when:
+            - not ansible_check_mode
+            - __rustfs_tls_plan['todo'] | length > 0
+          block:
+            - name: "TLS self-signed | Generate node private keys"
+              no_log: true
+              register: __rustfs_tls_new_keys
+              loop: "{{ __rustfs_tls_plan['new_keys'] }}"
+              loop_control:
+                loop_var: "__rustfs_tls_host"
+                label: "{{ __rustfs_node_names[__rustfs_tls_host] }}"
+              community.crypto.openssl_privatekey_pipe:
+                type: "ECC"
+                curve: "secp256r1"
+
+            - name: "TLS self-signed | Vault node private keys"
+              no_log: true
+              loop: "{{ __rustfs_tls_new_keys['results'] }}"
+              loop_control:
+                loop_var: "__rustfs_tls_key_result"
+                label: "{{ __rustfs_node_names[__rustfs_tls_key_result['__rustfs_tls_host']] }}"
+              vars:
+                __rustfs_vault_file: "{{ rustfs_controller_tls_dir }}/{{ __rustfs_node_names[__rustfs_tls_key_result['__rustfs_tls_host']] }}.key"
+                __rustfs_vault_content: "{{ __rustfs_tls_key_result['privatekey'] }}"
+              ansible.builtin.include_tasks: vault-encrypt.yml
+
+            - name: "TLS self-signed | Create node certificate signing requests"
+              no_log: true
+              register: __rustfs_tls_csrs
+              loop: "{{ __rustfs_tls_plan['todo'] }}"
+              loop_control:
+                loop_var: "__rustfs_tls_host"
+                label: "{{ __rustfs_node_names[__rustfs_tls_host] }}"
+              community.crypto.openssl_csr_pipe:
+                privatekey_content: >-
+                  {{ lookup('ansible.builtin.file', rustfs_controller_tls_dir + '/' + __rustfs_node_names[__rustfs_tls_host] + '.key') }}
+                common_name: "{{ __rustfs_node_names[__rustfs_tls_host] }}"
+                subject_alt_name: "{{ __rustfs_tls_node_sans[__rustfs_tls_host] }}"
+                basic_constraints:
+                  - "CA:FALSE"
+                key_usage:
+                  - "digitalSignature"
+                extended_key_usage:
+                  - "serverAuth"
+                  - "clientAuth"
+
+            - name: "TLS self-signed | Sign node certificates"
+              no_log: true
+              register: __rustfs_tls_certs
+              loop: "{{ __rustfs_tls_csrs['results'] }}"
+              loop_control:
+                loop_var: "__rustfs_tls_csr_result"
+                label: "{{ __rustfs_node_names[__rustfs_tls_csr_result['__rustfs_tls_host']] }}"
+              community.crypto.x509_certificate_pipe:
+                provider: "ownca"
+                csr_content: "{{ __rustfs_tls_csr_result['csr'] }}"
+                ownca_content: "{{ lookup('ansible.builtin.file', __rustfs_tls_ca_crt_file) }}"
+                ownca_privatekey_content: "{{ lookup('ansible.builtin.file', __rustfs_tls_ca_key_file) }}"
+                ownca_not_after: "+{{ rustfs_tls_cert_validity_days }}d"
+
+            - name: "TLS self-signed | Save node certificates"
+              loop: "{{ __rustfs_tls_certs['results'] }}"
+              loop_control:
+                loop_var: "__rustfs_tls_cert_result"
+                label: "{{ __rustfs_node_names[__rustfs_tls_cert_result['__rustfs_tls_csr_result']['__rustfs_tls_host']] }}"
+              ansible.builtin.copy:
+                dest: "{{ rustfs_controller_tls_dir }}/{{ __rustfs_node_names[__rustfs_tls_cert_result['__rustfs_tls_csr_result']['__rustfs_tls_host']] }}.crt"
+                content: "{{ __rustfs_tls_cert_result['certificate'] }}"
+                mode: 'u=rw,g=r,o=r'
+
+- name: "TLS self-signed | Check for the node certificate on the Ansible controller"
+  delegate_to: localhost
+  become: false
+  register: __rustfs_tls_node_crt_stat
+  ansible.builtin.stat:
+    path: "{{ rustfs_controller_tls_dir }}/{{ __rustfs_node_name }}.crt"
+
+- name: "TLS self-signed | Install node certificate"
+  when: __rustfs_tls_node_crt_stat.stat.exists | bool
+  ansible.builtin.copy:
+    src: "{{ rustfs_controller_tls_dir }}/{{ __rustfs_node_name }}.crt"
+    dest: "{{ rustfs_tls_dir }}/rustfs_cert.pem"
+    mode: 'u=rw,g=r,o=r'
+    owner: "root"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+  notify: "Restart RustFS service"
+
+- name: "TLS self-signed | Install node private key"
+  when: __rustfs_tls_node_crt_stat.stat.exists | bool
+  no_log: true
+  ansible.builtin.copy:
+    src: "{{ rustfs_controller_tls_dir }}/{{ __rustfs_node_name }}.key"
+    dest: "{{ rustfs_tls_dir }}/rustfs_key.pem"
+    mode: 'u=rw,g=,o='
+    owner: "{{ __rustfs_owner | d(omit, true) }}"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+  notify: "Restart RustFS service"
+
+- name: "TLS self-signed | Install CA certificate"
+  when: __rustfs_tls_node_crt_stat.stat.exists | bool
+  ansible.builtin.copy:
+    src: "{{ __rustfs_tls_ca_crt_file }}"
+    dest: "{{ rustfs_tls_dir }}/ca.crt"
+    mode: 'u=rw,g=r,o=r'
+    owner: "root"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+  notify: "Restart RustFS service"
+
+- name: "TLS self-signed | Set CA facts"
+  ansible.builtin.set_fact:
+    __rustfs_tls_ca_file: "{{ rustfs_tls_dir }}/ca.crt"
+    __rustfs_tls_ca_controller_file: "{{ __rustfs_tls_ca_crt_file }}"
+
+...

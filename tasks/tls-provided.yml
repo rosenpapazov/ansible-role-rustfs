@@ -1,0 +1,46 @@
+---
+# Copies the certificate, key and optional CA given by rustfs_tls_*_src (controller paths, vaulted files are decrypted by copy).
+
+- name: "TLS provided | Validate sources"
+  ansible.builtin.assert:
+    that:
+      - rustfs_tls_cert_src | length > 0
+      - rustfs_tls_key_src | length > 0
+    fail_msg: "rustfs_tls_cert_src and rustfs_tls_key_src are required with rustfs_tls_mode provided"
+    quiet: true
+
+- name: "TLS provided | Install certificate"
+  ansible.builtin.copy:
+    src: "{{ rustfs_tls_cert_src }}"
+    dest: "{{ rustfs_tls_dir }}/rustfs_cert.pem"
+    mode: 'u=rw,g=r,o=r'
+    owner: "root"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+  notify: "Restart RustFS service"
+
+- name: "TLS provided | Install private key"
+  no_log: true
+  ansible.builtin.copy:
+    src: "{{ rustfs_tls_key_src }}"
+    dest: "{{ rustfs_tls_dir }}/rustfs_key.pem"
+    mode: 'u=rw,g=,o='
+    owner: "{{ __rustfs_owner | d(omit, true) }}"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+  notify: "Restart RustFS service"
+
+- name: "TLS provided | Install CA certificate"
+  when: rustfs_tls_ca_src | length > 0
+  ansible.builtin.copy:
+    src: "{{ rustfs_tls_ca_src }}"
+    dest: "{{ rustfs_tls_dir }}/ca.crt"
+    mode: 'u=rw,g=r,o=r'
+    owner: "root"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+  notify: "Restart RustFS service"
+
+- name: "TLS provided | Set CA facts"
+  ansible.builtin.set_fact:
+    __rustfs_tls_ca_file: "{{ (rustfs_tls_dir + '/ca.crt') if rustfs_tls_ca_src | length > 0 else '' }}"
+    __rustfs_tls_ca_controller_file: "{{ rustfs_tls_ca_src }}"
+
+...

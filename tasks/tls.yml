@@ -1,0 +1,28 @@
+---
+# Dispatcher: installs the RustFS certificate, key and CA into rustfs_tls_dir and sets
+# __rustfs_tls_ca_file (host path of ca.crt or "") and __rustfs_tls_ca_controller_file (controller path of the CA or "").
+
+- name: "TLS | Validate rustfs_tls_mode"
+  ansible.builtin.assert:
+    that:
+      - rustfs_tls_mode in ['self-signed', 'provided']
+    fail_msg: "rustfs_tls_mode must be one of none, self-signed or provided"
+    quiet: true
+
+- name: "TLS | Make sure the TLS directory exists"
+  ansible.builtin.file:
+    path: "{{ rustfs_tls_dir }}"
+    state: directory
+    mode: 'u=rwx,g=rx,o='
+    owner: "root"
+    group: "{{ __rustfs_owner_group | d(omit, true) }}"
+
+- name: "TLS | Self-signed certificates"
+  when: rustfs_tls_mode == 'self-signed'
+  ansible.builtin.include_tasks: tls-self-signed.yml
+
+- name: "TLS | Provided certificates"
+  when: rustfs_tls_mode == 'provided'
+  ansible.builtin.include_tasks: tls-provided.yml
+
+...
