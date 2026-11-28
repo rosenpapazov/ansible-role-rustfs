@@ -136,9 +136,26 @@ The role does not manage a load balancer. Put any HAProxy, nginx or cloud load b
 (S3 API on `rustfs_port`, console on `rustfs_console_port`, health check `GET /health/ready`) and add every address clients use
 to `rustfs_tls_extra_sans` when the load balancer passes TLS through.
 
-RustFS 1.0.7 rejects requests that carry an RFC 7239 `Forwarded` header with HTTP 400 and only accepts `X-Forwarded-For`.
-Do not let the proxy add `Forwarded` (HAProxy: no `option forwarded`), or set
-`rustfs_env_extra: { RUSTFS_TRUSTED_PROXY_ENABLED: "false" }`, which disables all trusted proxy handling.
+Proxy headers in RustFS 1.0.7 (default `simple` trusted proxy implementation):
+
+- Any peer with a private, loopback or link-local address is a trusted proxy. From other peers all proxy headers are ignored.
+- From a trusted proxy only the rightmost `X-Forwarded-For` value (one hop), `X-Forwarded-Proto` (`http`/`https`) and
+  `X-Forwarded-Host` are used. `Forwarded` (RFC 7239) and `X-Real-IP` are never used.
+- A request from a trusted proxy that carries `X-Forwarded-For`, `Forwarded` or `X-Real-IP` without a usable `X-Forwarded-For`
+  value is rejected with HTTP 400. Always send `X-Forwarded-For` (HAProxy `option forwardfor`, nginx
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`) and keep the `Host` header unchanged.
+- The resolved address is used for logs, rate limiting and `aws:SourceIp` policy conditions. Any host on a private network that
+  reaches a node directly can set it, so restrict access to the nodes or use an explicit list of proxies:
+
+  ```yaml
+  rustfs_env_extra:
+    RUSTFS_TRUSTED_PROXY_IMPLEMENTATION: "legacy"
+    RUSTFS_TRUSTED_PROXY_NETWORKS: "192.0.2.5,192.0.2.6"
+  ```
+
+  RFC 7239 `Forwarded` is only parsed by `legacy` with `RUSTFS_TRUSTED_PROXY_ENABLE_RFC7239: "true"`.
+- `RUSTFS_TRUSTED_PROXY_ENABLED: "false"` disables all proxy handling: no 400s, but every request appears to come from the load
+  balancer.
 
 ## Example playbook
 

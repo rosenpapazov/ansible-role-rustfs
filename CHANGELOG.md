@@ -5,6 +5,10 @@ and the role uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- README: correct the proxy header behaviour of RustFS 1.0.7 (`X-Forwarded-For` handling, when HTTP 400 is returned, trusted proxy options).
+
 ## [1.0.1] - 2026-11-28
 
 No changes to the role itself.
