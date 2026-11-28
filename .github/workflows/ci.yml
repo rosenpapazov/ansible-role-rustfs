@@ -1,0 +1,94 @@
+---
+name: "CI"
+
+"on":
+  push:
+    branches:
+      - "main"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: "read"
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  PY_COLORS: "1"
+  ANSIBLE_FORCE_COLOR: "1"
+
+jobs:
+  lint:
+    name: "Lint"
+    runs-on: "ubuntu-24.04"
+    steps:
+      - name: "Check out the repository"
+        uses: "actions/checkout@v4"
+
+      - name: "Set up Python"
+        uses: "actions/setup-python@v5"
+        with:
+          python-version: "3.13"
+
+      - name: "Install the linters"
+        run: "pip install -r .github/requirements-ci.txt"
+
+      - name: "Run yamllint"
+        run: "yamllint ."
+
+      - name: "Run ansible-lint"
+        run: "ansible-lint"
+
+  molecule:
+    name: "Molecule (${{ matrix.distro }})"
+    needs: "lint"
+    runs-on: "ubuntu-24.04"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: "ubuntu-jammy"
+            containerfile: "Containerfile.ubuntu-noble"
+            base: "docker.io/library/ubuntu:22.04"
+          - distro: "ubuntu-noble"
+            containerfile: "Containerfile.ubuntu-noble"
+            base: "docker.io/library/ubuntu:24.04"
+          - distro: "ubuntu-resolute"
+            containerfile: "Containerfile.ubuntu-noble"
+            base: "docker.io/library/ubuntu:26.04"
+          - distro: "rocky9"
+            containerfile: "Containerfile.rocky9"
+            base: "quay.io/rockylinux/rockylinux:9-ubi-init"
+          - distro: "rocky10"
+            containerfile: "Containerfile.rocky9"
+            base: "quay.io/rockylinux/rockylinux:10-ubi-init"
+    steps:
+      - name: "Check out the repository"
+        uses: "actions/checkout@v4"
+
+      - name: "Set up Python"
+        uses: "actions/setup-python@v5"
+        with:
+          python-version: "3.13"
+
+      - name: "Install Molecule"
+        run: "pip install -r .github/requirements-ci.txt"
+
+      - name: "Cache the RustFS release downloads"
+        uses: "actions/cache@v4"
+        with:
+          path: "tests/files"
+          key: "rustfs-files-${{ hashFiles('molecule/default/molecule.yml') }}"
+
+      - name: "Build the systemd test image"
+        run: >-
+          podman build -t "rustfs-test/${{ matrix.distro }}"
+          -f "tests/${{ matrix.containerfile }}"
+          --build-arg "BASE=${{ matrix.base }}" tests
+
+      - name: "Run Molecule"
+        run: "molecule test"
+        env:
+          MOLECULE_DISTRO: "${{ matrix.distro }}"
