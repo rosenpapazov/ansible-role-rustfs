@@ -1,0 +1,29 @@
+---
+
+dependencies: []
+
+galaxy_info:
+  role_name: "rustfs"
+  namespace: "rosenpapazov"
+  author: "Rosen Papazov"
+  description: "Installs, configures and provisions the RustFS S3 storage server"
+  license: "MIT"
+  min_ansible_version: "2.18.12"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+        - resolute
+    - name: EL
+      versions:
+        - "9"
+        - "10"
+  galaxy_tags:
+    - storage
+    - s3
+    - rustfs
+    - objectstorage
+    - cluster
+
+...

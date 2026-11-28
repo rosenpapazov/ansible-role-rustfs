@@ -1,0 +1,500 @@
+---
+
+argument_specs:
+  main:
+    short_description: Installs, configures and provisions a RustFS S3 object storage cluster
+    author:
+      - "Rosen Papazov"
+    options:
+      rustfs_host_secrets_dir:
+        description:
+          - "Directory on the managed host where generated secrets are read from and saved to."
+        type: path
+        default: "{{ host_secrets_dir | d('/root') }}"
+      rustfs_controller_secrets_dir:
+        description:
+          - "Directory on the Ansible controller where secrets are read from and saved to."
+          - "Everything the role generates there is encrypted with ansible-vault (default vault id from ansible.cfg)."
+        type: path
+        default: "{{ controller_secrets_dir | d(inventory_dir + '/secrets') }}"
+      rustfs_cluster_group:
+        description:
+          - "Inventory group that holds all nodes of the RustFS cluster."
+          - "Cluster membership is derived from this group and never from the play hosts, so --limit does not change RUSTFS_VOLUMES or /etc/hosts."
+        type: str
+        default: "rustfs"
+      rustfs_cluster_hosts:
+        description:
+          - "Cluster nodes in a stable order."
+          - "With a single host (or no group) a single node is deployed."
+          - "A pool must have either 1 host or at least 4 hosts, and a host may appear only once."
+        type: list
+        elements: str
+        default: "{{ groups[rustfs_cluster_group] | d([inventory_hostname]) }}"
+      rustfs_node_address:
+        description:
+          - "IP address other nodes use to reach this node (per-host variable)."
+          - "When empty, ansible_host is used, but only if it is an IP address; otherwise the role fails."
+        type: str
+        default: ""
+      rustfs_hostname_prefix:
+        description:
+          - "Prefix of the sequential node names used in RUSTFS_VOLUMES (<prefix>1, <prefix>2, ...)."
+        type: str
+        default: "rustfs"
+      rustfs_manage_hosts_file:
+        description:
+          - "Maintain the <prefix>N entries in /etc/hosts on every cluster node."
+        type: bool
+        default: true
+      rustfs_pools:
+        description:
+          - "Server pools. Empty means a single pool with all cluster hosts."
+          - "To grow a cluster append a new pool; never renumber or reorder existing ones (pools are append-only)."
+          - "Node names are numbered globally in pool order, e.g. pool 1 = rustfs1..rustfs4, pool 2 = rustfs5..rustfs8."
+        type: list
+        elements: dict
+        default: []
+        options:
+          hosts:
+            description:
+              - "Inventory hostnames of the pool (1 host or at least 4 hosts)."
+            type: list
+            elements: str
+            required: true
+      rustfs_volumes:
+        description:
+          - "Explicit RUSTFS_VOLUMES value. When set it overrides the generated one (not validated by the role)."
+        type: str
+        default: ""
+      rustfs_disks:
+        description:
+          - "Data disks of every node."
+          - "With several disks the paths must follow the pattern <prefix><N> with N = 0..count-1 without gaps (e.g. /data/rustfs0 .. /data/rustfs3), so they can be expressed as /data/rustfs{0...3}."
+          - "Paths must be absolute and unique."
+        type: list
+        elements: dict
+        default:
+          - path: "/var/lib/rustfs/disk0"
+        options:
+          path:
+            description:
+              - "Absolute mount point or directory of the disk. When no device is set it must already be prepared."
+            type: path
+            required: true
+          device:
+            description:
+              - "Block device to format as XFS and mount on path. Never reformatted when it already holds a filesystem, unless force is true."
+            type: str
+          label:
+            description:
+              - "XFS filesystem label used when formatting the device."
+            type: str
+          force:
+            description:
+              - "Reformat the device even if it already holds a filesystem. DESTROYS DATA."
+            type: bool
+      rustfs_disk_mount_opts:
+        description:
+          - "Mount options of the data disks."
+        type: str
+        default: "defaults,noatime,nodiratime"
+      rustfs_disk_mkfs_opts:
+        description:
+          - "mkfs.xfs options used when formatting a disk (the label is appended by the role)."
+        type: str
+        default: "-i size=512 -n ftype=1"
+      rustfs_version:
+        description:
+          - "RustFS release to install, e.g. \"1.0.7\" (no \"v\" prefix) or \"latest\"."
+        type: str
+        default: "latest"
+      rustfs_allow_downgrade:
+        description:
+          - "Allow installing an older RustFS release than the installed one."
+        type: bool
+        default: false
+      rustfs_install_method:
+        description:
+          - "Where release archives are downloaded."
+          - "controller - downloaded once on the Ansible controller and copied to the hosts (hosts need no internet access)."
+          - "remote - downloaded by every host itself."
+        type: str
+        choices:
+          - controller
+          - remote
+        default: "controller"
+      rustfs_src_dir:
+        description:
+          - "Directory on the Ansible controller where release archives and binaries are staged."
+        type: path
+        default: "{{ inventory_dir }}/files"
+      rustfs_libc:
+        description:
+          - "libc flavour of the RustFS release binary: musl (static) or gnu."
+        type: str
+        choices:
+          - musl
+          - gnu
+        default: "musl"
+      rustfs_bin_path:
+        description:
+          - "Installation path of the RustFS binary."
+        type: path
+        default: "/usr/local/bin/rustfs"
+      rustfs_github_api_url:
+        description:
+          - "GitHub API base URL of RustFS. Override to use an internal mirror."
+        type: str
+        default: "https://api.github.com/repos/rustfs/rustfs"
+      rustfs_github_download_url:
+        description:
+          - "Download base URL of RustFS releases. Override to use an internal mirror."
+        type: str
+        default: "https://github.com/rustfs/rustfs/releases/download"
+      rustfs_github_token:
+        description:
+          - "Optional GitHub token used for API calls (raises the API rate limit)."
+        type: str
+        no_log: true
+        default: ""
+      rustfs_rc_version:
+        description:
+          - "rc (RustFS CLI, used for provisioning and health checks) release tag with \"v\" prefix, e.g. \"v0.1.38\", or \"latest\"."
+        type: str
+        default: "latest"
+      rustfs_rc_bin_path:
+        description:
+          - "Installation path of the rc binary."
+        type: path
+        default: "/usr/local/bin/rc"
+      rustfs_rc_github_api_url:
+        description:
+          - "GitHub API base URL of rc. Override to use an internal mirror."
+        type: str
+        default: "https://api.github.com/repos/rustfs/cli"
+      rustfs_rc_github_download_url:
+        description:
+          - "Download base URL of rc releases. Override to use an internal mirror."
+        type: str
+        default: "https://github.com/rustfs/cli/releases/download"
+      rustfs_user:
+        description:
+          - "System user that runs RustFS."
+        type: str
+        default: "rustfs"
+      rustfs_group:
+        description:
+          - "System group that runs RustFS."
+        type: str
+        default: "rustfs"
+      rustfs_conf_path:
+        description:
+          - "Path of the environment file read by the systemd unit."
+        type: path
+        default: "/etc/default/rustfs"
+      rustfs_log_dir:
+        description:
+          - "Directory for RustFS log files. Empty means logging to the journal only."
+        type: path
+        default: ""
+      rustfs_unit_protect_kernel:
+        description:
+          - "Whether the systemd unit sets ProtectKernelTunables and ProtectControlGroups."
+          - "Both remount /proc/sys and /sys/fs/cgroup read-only and fail with status 226/NAMESPACE inside rootless containers and some LXC setups. Keep it enabled on virtual machines and bare metal."
+        type: bool
+        default: true
+      rustfs_restart_strategy:
+        description:
+          - "How to restart the cluster after a binary or configuration change."
+          - "parallel - all nodes at once (short outage, never mixed versions)."
+          - "rolling - one node at a time, waiting for the cluster to become ready in between."
+        type: str
+        choices:
+          - parallel
+          - rolling
+        default: "parallel"
+      rustfs_ready_retries:
+        description:
+          - "Number of retries while waiting for the S3 API to become ready after (re)starts (total wait is retries * delay seconds)."
+        type: int
+        default: 60
+      rustfs_ready_delay:
+        description:
+          - "Delay in seconds between readiness retries."
+        type: int
+        default: 5
+      rustfs_port:
+        description:
+          - "Port of the S3 API (also carries the internode traffic)."
+        type: int
+        default: 9000
+      rustfs_bind_address:
+        description:
+          - "Bind address of the S3 API. Empty means all addresses."
+        type: str
+        default: ""
+      rustfs_console_enable:
+        description:
+          - "Enable the web console."
+        type: bool
+        default: true
+      rustfs_console_port:
+        description:
+          - "Port of the web console."
+        type: int
+        default: 9001
+      rustfs_console_bind_address:
+        description:
+          - "Bind address of the web console. Empty means all addresses."
+        type: str
+        default: ""
+      rustfs_region:
+        description:
+          - "S3 region reported by the server."
+        type: str
+        default: "us-east-1"
+      rustfs_server_domains:
+        description:
+          - "Domains for virtual-host style bucket access (RUSTFS_SERVER_DOMAINS)."
+        type: list
+        elements: str
+        default: []
+      rustfs_check_update:
+        description:
+          - "Let RustFS check for updates by calling version.rustfs.com (disabled by default for air-gapped hosts)."
+        type: bool
+        default: false
+      rustfs_log_level:
+        description:
+          - "Log level (RUSTFS_OBS_LOGGER_LEVEL)."
+        type: str
+        choices:
+          - error
+          - warn
+          - info
+          - debug
+          - trace
+        default: "error"
+      rustfs_env_extra:
+        description:
+          - "Additional environment variables added as-is to the environment file, e.g. { RUSTFS_KMS_ENABLE: \"false\" }."
+        type: dict
+        default: {}
+      rustfs_access_key:
+        description:
+          - "Root access key. \"auto\" generates and stores one (20 uppercase alphanumerics)."
+        type: str
+        no_log: true
+        default: "auto"
+      rustfs_secret_key:
+        description:
+          - "Root secret key. \"auto\" generates and stores one (40 characters)."
+        type: str
+        no_log: true
+        default: "auto"
+      rustfs_rpc_secret:
+        description:
+          - "Secret used for authentication between the nodes. \"auto\" generates one."
+        type: str
+        no_log: true
+        default: "auto"
+      rustfs_tls_mode:
+        description:
+          - "TLS of RustFS itself."
+          - "none - plain HTTP."
+          - "self-signed - a CA is created once on the controller (vaulted) and every node gets a certificate signed by it."
+          - "provided - certificates are copied from the controller."
+        type: str
+        choices:
+          - none
+          - self-signed
+          - provided
+        default: "none"
+      rustfs_tls_dir:
+        description:
+          - "Directory with rustfs_cert.pem, rustfs_key.pem and ca.crt on the managed hosts (RUSTFS_TLS_PATH)."
+        type: path
+        default: "/etc/rustfs/tls"
+      rustfs_controller_tls_dir:
+        description:
+          - "Directory on the controller where the generated CA and node certificates are kept (vaulted)."
+        type: path
+        default: "{{ rustfs_controller_secrets_dir }}/rustfs-tls"
+      rustfs_tls_extra_sans:
+        description:
+          - "Additional subject alternative names of node certificates, e.g. a load balancer address or the public FQDN."
+        type: list
+        elements: str
+        default: []
+      rustfs_tls_ca_validity_days:
+        description:
+          - "Validity of the generated CA in days."
+        type: int
+        default: 3650
+      rustfs_tls_cert_validity_days:
+        description:
+          - "Validity of the generated node certificates in days."
+        type: int
+        default: 825
+      rustfs_tls_cert_src:
+        description:
+          - "Controller path of the certificate (rustfs_tls_mode provided)."
+        type: path
+        default: ""
+      rustfs_tls_key_src:
+        description:
+          - "Controller path of the private key (rustfs_tls_mode provided)."
+        type: path
+        default: ""
+      rustfs_tls_ca_src:
+        description:
+          - "Controller path of the CA file, placed as ca.crt next to the certificate (required for internode trust of private CAs)."
+        type: path
+        default: ""
+      rustfs_rc_config_dir:
+        description:
+          - "Directory with the rc configuration (config.toml) of root on the managed host."
+        type: path
+        default: "/root/.config/rc"
+      rustfs_rc_alias:
+        description:
+          - "Name of the rc alias used by the role."
+        type: str
+        default: "ansible"
+      rustfs_buckets:
+        description:
+          - "Buckets to provision (once, on the first cluster node)."
+          - "Names are unique, 3-63 lowercase letters, digits, hyphens or dots, no '..', not an IP address."
+          - "object_lock requires versioning and can only be set when the bucket is created."
+        type: list
+        elements: dict
+        default: []
+        options:
+          name:
+            description:
+              - "Bucket name."
+            type: str
+            required: true
+          quota:
+            description:
+              - "Bucket quota such as \"100G\" or \"512M\". \"0\" or omitted keeps the current quota."
+            type: str
+          versioning:
+            description:
+              - "Enable versioning."
+            type: bool
+          object_lock:
+            description:
+              - "Enable object lock. Can only be set when the bucket is created and requires versioning."
+            type: bool
+          anonymous:
+            description:
+              - "Anonymous access policy of the bucket."
+            type: str
+            choices:
+              - private
+              - public
+              - download
+              - upload
+          tags:
+            description:
+              - "Bucket tags as key/value pairs."
+            type: dict
+      rustfs_policies:
+        description:
+          - "IAM policies to provision. The document is a standard S3 (AWS IAM style) policy."
+          - "Names must match [A-Za-z0-9_.@=+-]{1,128}, must be unique and must not clash with the built-in policies (readwrite, readonly, writeonly, diagnostics, consoleAdmin)."
+          - "Statement must be a non-empty list."
+        type: list
+        elements: dict
+        default: []
+        options:
+          name:
+            description:
+              - "Policy name."
+            type: str
+            required: true
+          document:
+            description:
+              - "Policy document with Version and a non-empty Statement list."
+            type: dict
+            required: true
+      rustfs_groups:
+        description:
+          - "Groups to provision."
+        type: list
+        elements: dict
+        default: []
+        options:
+          name:
+            description:
+              - "Group name, matching [A-Za-z0-9_.@=+-]{1,128}."
+            type: str
+            required: true
+          policies:
+            description:
+              - "Policies attached to the group (from rustfs_policies or built-in)."
+            type: list
+            elements: str
+      rustfs_users:
+        description:
+          - "Users to provision. Existing users are never modified (create-only)."
+          - "access_key must match ^[A-Z0-9]{3,64}$; an explicit secret_key needs at least 8 characters and must not start with '-'."
+          - "Access keys must be unique across users and service accounts."
+        type: list
+        elements: dict
+        default: []
+        options:
+          access_key:
+            description:
+              - "Access key (user name), matching ^[A-Z0-9]{3,64}$."
+            type: str
+            required: true
+          secret_key:
+            description:
+              - "Secret key (at least 8 characters, not starting with \"-\"). \"auto\" or omitted generates one once and saves it."
+            type: str
+            no_log: true
+          policies:
+            description:
+              - "Policies attached to the user (from rustfs_policies or built-in)."
+            type: list
+            elements: str
+          groups:
+            description:
+              - "Groups the user joins (from rustfs_groups)."
+            type: list
+            elements: str
+      rustfs_service_accounts:
+        description:
+          - "Service accounts (access keys of a user) to provision. Existing service accounts are never modified (create-only)."
+          - "access_key must match ^[A-Z0-9]{3,64}$; an explicit secret_key needs at least 8 characters and must not start with '-'."
+        type: list
+        elements: dict
+        default: []
+        options:
+          access_key:
+            description:
+              - "Access key, matching ^[A-Z0-9]{3,64}$."
+            type: str
+            required: true
+          secret_key:
+            description:
+              - "Secret key (at least 8 characters, not starting with \"-\"). \"auto\" or omitted generates one once and saves it."
+            type: str
+            no_log: true
+          parent:
+            description:
+              - "Parent user: an access_key from rustfs_users or the root access key."
+            type: str
+          policy:
+            description:
+              - "Name of a policy from rustfs_policies or a built-in one. Omit to inherit from the parent user."
+            type: str
+          expiry:
+            description:
+              - "Expiry as ISO 8601 timestamp, e.g. \"2027-12-31T00:00:00Z\"."
+            type: str
+
+...
