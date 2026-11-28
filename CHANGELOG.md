@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to this role are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and the role uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+First public release as `rosenpapazov.rustfs` on Ansible Galaxy.
+
+### Added
+
+- Installation of the RustFS server and the `rc` CLI from GitHub releases (`controller` or `remote` download).
+- Single node, multi disk and multi node (erasure coded) topologies with stable node names in `/etc/hosts`.
+- Data disk preparation (XFS on block devices or pre-mounted paths), service user, environment file and a hardened systemd unit.
+- TLS: self-signed CA managed on the controller or provided certificates.
+- Generated secrets stored with Ansible Vault on the controller.
+- Provisioning of buckets, policies, groups, users and service accounts with `rc`.
+- Parallel or rolling restarts.
+- Argument specification for all variables.
+- Molecule scenario (podman) for Ubuntu 22.04, 24.04, 26.04 and Rocky Linux 9 and 10, run in GitHub Actions.
+- Release workflow that imports tagged versions into Ansible Galaxy.
+
+### Removed
+
+- The load balancer integration (HAProxy, nginx, keepalived) of the internal predecessor of this role. Put any load balancer in
+  front of the nodes instead, see the README.
