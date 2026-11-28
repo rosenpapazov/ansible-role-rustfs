@@ -1,0 +1,13 @@
+# Systemd-enabled Rocky Linux image for the RustFS role test harness.
+# BASE can be overridden, e.g. --build-arg BASE=quay.io/rockylinux/rockylinux:10-ubi-init for Rocky 10.
+ARG BASE=quay.io/rockylinux/rockylinux:9-ubi-init
+FROM ${BASE}
+
+RUN dnf -y install --setopt=install_weak_deps=False \
+      python3 iproute iputils which hostname procps-ng sudo ca-certificates findutils \
+ && dnf clean all \
+ && rm -rf /var/cache/dnf \
+ && systemctl mask getty.target console-getty.service systemd-logind.service 2>/dev/null || true
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

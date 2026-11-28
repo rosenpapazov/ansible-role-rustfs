@@ -1,0 +1,16 @@
+---
+
+all:
+  vars:
+    harness_scenario: "snsd"
+    harness_net: 1
+    harness_image: "rustfs-test/ubuntu-noble"
+  children:
+    harness:
+      children:
+        rustfs:
+          hosts:
+            node1:
+              harness_index: 1
+
+...

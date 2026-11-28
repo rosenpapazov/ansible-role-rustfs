@@ -1,0 +1,26 @@
+---
+
+# Shared by every scenario: how Ansible reaches the containers and where the controller keeps its files.
+# The scenario inventory files set harness_scenario, harness_net (10.89.<net>.0/24), harness_image and harness_index per host.
+ansible_connection: "containers.podman.podman"
+ansible_python_interpreter: "/usr/bin/python3"
+ansible_host: "rustfs-test-{{ harness_scenario }}-{{ harness_index }}"
+
+harness_ip: "10.89.{{ harness_net }}.{{ 10 + (harness_index | int) }}"
+rustfs_node_address: "{{ harness_ip }}"
+
+controller_secrets_dir: "{{ inventory_dir }}/../secrets/{{ harness_scenario }}"
+rustfs_src_dir: "{{ inventory_dir }}/../files"
+
+# Pinned for reproducible runs; the binaries are cached in tests/files
+rustfs_version: "1.0.7"
+rustfs_rc_version: "v0.1.38"
+
+# Rootless podman cannot remount /proc/sys and /sys/fs/cgroup read-only (status 226/NAMESPACE)
+rustfs_unit_protect_kernel: false
+
+rustfs_log_level: "info"
+rustfs_ready_retries: 40
+rustfs_ready_delay: 3
+
+...

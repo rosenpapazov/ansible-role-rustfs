@@ -1,0 +1,16 @@
+# Systemd-enabled Ubuntu image for the RustFS role test harness.
+# BASE can be overridden, e.g. --build-arg BASE=docker.io/library/ubuntu:22.04 for the jammy variant.
+ARG BASE=docker.io/library/ubuntu:24.04
+FROM ${BASE}
+
+ENV container=podman DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get -o Acquire::Retries=5 update \
+ && apt-get install -y --no-install-recommends \
+      systemd systemd-sysv python3 iproute2 iputils-ping ca-certificates sudo procps \
+ && rm -rf /var/lib/apt/lists/*
+RUN systemctl mask getty.target console-getty.service systemd-logind.service \
+      systemd-resolved.service apt-daily.timer apt-daily-upgrade.timer
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

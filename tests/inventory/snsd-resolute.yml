@@ -1,0 +1,16 @@
+---
+
+all:
+  vars:
+    harness_scenario: "snsd-resolute"
+    harness_net: 11
+    harness_image: "rustfs-test/ubuntu-resolute"
+  children:
+    harness:
+      children:
+        rustfs:
+          hosts:
+            node1:
+              harness_index: 1
+
+...

@@ -1,0 +1,36 @@
+---
+
+# Small provisioning set used by every scenario and checked by verify.yml
+rustfs_buckets:
+  - name: "app-data"
+    quota: "100M"
+    versioning: true
+
+rustfs_policies:
+  - name: "app-data-rw"
+    document:
+      Version: "2012-10-17"
+      Statement:
+        - Effect: "Allow"
+          Action:
+            - "s3:GetObject"
+            - "s3:PutObject"
+            - "s3:DeleteObject"
+            - "s3:ListBucket"
+          Resource:
+            - "arn:aws:s3:::app-data"
+            - "arn:aws:s3:::app-data/*"
+
+rustfs_users:
+  - access_key: "APPUSER"
+    secret_key: "AppUserSecret-1234"
+    policies:
+      - "app-data-rw"
+
+rustfs_service_accounts:
+  - access_key: "APPSVC01"
+    secret_key: "AppSvcSecret-12345"
+    parent: "APPUSER"
+    policy: "app-data-rw"
+
+...

@@ -1,0 +1,24 @@
+---
+
+all:
+  vars:
+    harness_scenario: "snmd"
+    harness_net: 3
+    harness_image: "rustfs-test/ubuntu-noble"
+    rustfs_disks:
+      - path: "/data/rustfs0"
+      - path: "/data/rustfs1"
+      - path: "/data/rustfs2"
+      - path: "/data/rustfs3"
+    # The four volumes share one physical disk and RustFS 1.0.7 refuses that unless told otherwise (test only)
+    rustfs_env_extra:
+      RUSTFS_UNSAFE_BYPASS_DISK_CHECK: "true"
+  children:
+    harness:
+      children:
+        rustfs:
+          hosts:
+            node1:
+              harness_index: 1
+
+...

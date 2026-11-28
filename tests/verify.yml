@@ -1,0 +1,195 @@
+---
+
+# Post-converge checks of the RustFS role. Everything runs inside the containers (a rootless host cannot reach the
+# container network), with a private rc configuration so the role's own rc alias is not relied upon.
+
+- name: "Verify the RustFS cluster"
+  hosts: "rustfs"
+  gather_facts: false
+  vars:
+    __v_tls: "{{ rustfs_tls_mode | d('none') != 'none' }}"
+    __v_scheme: "{{ 'https' if __v_tls | bool else 'http' }}"
+    __v_ca: "{{ (rustfs_tls_dir | d('/etc/rustfs/tls')) ~ '/ca.crt' if __v_tls | bool else '' }}"
+    __v_url: "{{ __v_scheme }}://{{ rustfs_node_address }}:{{ rustfs_port | d(9000) }}"
+    __v_servers: "{{ groups[rustfs_cluster_group | d('rustfs')] | length }}"
+    __v_disks: "{{ (rustfs_disks | d([{}])) | length }}"
+    __v_rc: "{{ rustfs_rc_bin_path | d('/usr/local/bin/rc') }}"
+    __v_rc_dir: "/root/.verify-rc"
+    __v_conf: "{{ rustfs_conf_path | d('/etc/default/rustfs') }}"
+  tasks:
+    - name: "Wait for the S3 API of this node to become ready"
+      ansible.builtin.uri:
+        url: "{{ __v_url }}/health/ready"
+        ca_path: "{{ __v_ca if __v_ca != '' else omit }}"
+        status_code: 200
+      register: __v_ready
+      until: __v_ready.status == 200
+      retries: 40
+      delay: 3
+      changed_when: false
+
+    - name: "Gather service facts"
+      ansible.builtin.service_facts:
+
+    - name: "Assert the rustfs service is enabled and running"
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['rustfs.service']['state'] == 'running'
+          - ansible_facts['services']['rustfs.service']['status'] == 'enabled'
+        quiet: true
+
+    - name: "Stat the environment file"
+      ansible.builtin.stat:
+        path: "{{ __v_conf }}"
+      register: __v_envstat
+
+    - name: "Assert the environment file is 0640 root:rustfs"
+      ansible.builtin.assert:
+        that:
+          - __v_envstat.stat.exists
+          - __v_envstat.stat.mode == '0640'
+          - __v_envstat.stat.pw_name == 'root'
+          - __v_envstat.stat.gr_name == (rustfs_group | d('rustfs'))
+        quiet: true
+
+    - name: "Read root credentials from the environment file"
+      ansible.builtin.slurp:
+        src: "{{ __v_conf }}"
+      register: __v_env
+      no_log: true
+
+    - name: "Build the rc alias list"
+      ansible.builtin.set_fact:
+        __v_aliases: >-
+          {{
+            [
+              {'name': 'root',
+               'endpoint': __v_url,
+               'access_key': (__v_env.content | b64decode | regex_search('(?m)^RUSTFS_ACCESS_KEY="?([^"\n]*)"?$', '\1') | first),
+               'secret_key': (__v_env.content | b64decode | regex_search('(?m)^RUSTFS_SECRET_KEY="?([^"\n]*)"?$', '\1') | first),
+               'ca_bundle': __v_ca},
+              {'name': 'user',
+               'endpoint': __v_url,
+               'access_key': rustfs_users[0]['access_key'],
+               'secret_key': rustfs_users[0]['secret_key'],
+               'ca_bundle': __v_ca},
+              {'name': 'svc',
+               'endpoint': __v_url,
+               'access_key': rustfs_service_accounts[0]['access_key'],
+               'secret_key': rustfs_service_accounts[0]['secret_key'],
+               'ca_bundle': __v_ca}
+            ]
+          }}
+      no_log: true
+
+    - name: "Create the private rc configuration"
+      ansible.builtin.file:
+        path: "{{ __v_rc_dir }}"
+        state: directory
+        mode: 'u=rwx,g=,o='
+
+    - name: "Write the private rc configuration"
+      ansible.builtin.template:
+        src: "rc-config.toml.j2"
+        dest: "{{ __v_rc_dir }}/config.toml"
+        mode: 'u=rw,g=,o='
+      no_log: true
+
+    - name: "Read the cluster state with rc"
+      ansible.builtin.command:
+        argv:
+          - "{{ __v_rc }}"
+          - "admin"
+          - "info"
+          - "cluster"
+          - "root"
+          - "--json"
+      environment:
+        RC_CONFIG_DIR: "{{ __v_rc_dir }}"
+      register: __v_cluster
+      until:
+        - __v_cluster.rc == 0
+        - (__v_cluster.stdout | from_json)['servers'] | int == __v_servers | int
+      retries: 20
+      delay: 3
+      changed_when: false
+
+    - name: "Assert servers and online disks match the topology"
+      ansible.builtin.assert:
+        that:
+          - (__v_cluster.stdout | from_json)['servers'] | int == __v_servers | int
+          - (__v_cluster.stdout | from_json)['onlineDisks'] | int == (__v_servers | int * __v_disks | int)
+        quiet: true
+
+    - name: "Check provisioning and the S3 round trip (once, on the first node)"
+      when: inventory_hostname == groups[rustfs_cluster_group | d('rustfs')][0]
+      environment:
+        RC_CONFIG_DIR: "{{ __v_rc_dir }}"
+      block:
+        - name: "Read buckets, user and service account as root"
+          ansible.builtin.command:
+            argv: "{{ [__v_rc] + __v_item }}"
+          loop:
+            - ['bucket', 'list', 'root/', '--json']
+            - ['admin', 'user', 'info', 'root', "{{ rustfs_users[0]['access_key'] }}", '--json']
+            - ['admin', 'service-account', 'info', 'root', "{{ rustfs_service_accounts[0]['access_key'] }}", '--json']
+          loop_control:
+            loop_var: "__v_item"
+          register: __v_prov
+          changed_when: false
+
+        - name: "Assert the provisioned objects exist"
+          ansible.builtin.assert:
+            that:
+              - "'app-data' in __v_prov.results[0].stdout"
+              - (__v_prov.results[1].stdout | from_json)['accessKey'] == rustfs_users[0]['access_key']
+              - (__v_prov.results[2].stdout | from_json)['parentUser'] == rustfs_users[0]['access_key']
+            quiet: true
+
+        - name: "Write a test object file"
+          ansible.builtin.copy:
+            content: "rustfs-verify-{{ inventory_hostname }}\n"
+            dest: "{{ __v_rc_dir }}/obj.txt"
+            mode: 'u=rw,g=,o='
+
+        - name: "Put, get and delete an object as each provisioned identity"
+          ansible.builtin.include_tasks:
+            file: "verify-roundtrip.yml"
+          loop: ["user", "svc"]
+          loop_control:
+            loop_var: "__v_alias"
+
+- name: "Verify that controller secrets are vaulted"
+  hosts: "localhost"
+  connection: "local"
+  gather_facts: false
+  vars:
+    __v_dir: "{{ hostvars[groups['rustfs'][0]]['controller_secrets_dir'] }}"
+  tasks:
+    - name: "Find controller secret files"
+      ansible.builtin.find:
+        paths: "{{ __v_dir }}"
+        patterns:
+          - "*.txt"
+          - "*.key"
+        recurse: true
+      register: __v_secrets
+
+    - name: "Read the secret files raw"
+      ansible.builtin.slurp:
+        src: "{{ __v_secret.path }}"
+      loop: "{{ __v_secrets.files }}"
+      loop_control:
+        loop_var: "__v_secret"
+        label: "{{ __v_secret.path }}"
+      register: __v_raw
+      no_log: true
+
+    - name: "Assert at least one secret exists and all are ansible-vault encrypted"
+      ansible.builtin.assert:
+        that:
+          - __v_secrets.files | length > 0
+          - __v_raw.results | map(attribute='content') | map('b64decode') | map('truncate', 15, true, '') | unique | list == ['$ANSIBLE_VAULT;']
+        quiet: true
+
+...

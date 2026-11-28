@@ -1,0 +1,21 @@
+---
+
+all:
+  vars:
+    harness_scenario: "xfs-device"
+    harness_net: 10
+    harness_image: "rustfs-test/ubuntu-noble"
+    harness_loop: true
+    rustfs_disks:
+      - path: "/data/rustfs0"
+        device: "{{ harness_loop_device }}"
+        label: "RUSTFS0"
+  children:
+    harness:
+      children:
+        rustfs:
+          hosts:
+            node1:
+              harness_index: 1
+
+...

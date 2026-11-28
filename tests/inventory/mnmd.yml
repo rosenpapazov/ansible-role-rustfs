@@ -1,0 +1,23 @@
+---
+
+all:
+  vars:
+    harness_scenario: "mnmd"
+    harness_net: 4
+    harness_image: "rustfs-test/ubuntu-noble"
+    rustfs_tls_mode: "self-signed"
+  children:
+    harness:
+      children:
+        rustfs:
+          hosts:
+            node1:
+              harness_index: 1
+            node2:
+              harness_index: 2
+            node3:
+              harness_index: 3
+            node4:
+              harness_index: 4
+
+...

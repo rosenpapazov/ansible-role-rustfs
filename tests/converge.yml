@@ -1,0 +1,9 @@
+---
+
+- name: "Converge the RustFS cluster"
+  hosts: "rustfs"
+  gather_facts: true
+  roles:
+    - role: "rosenpapazov.rustfs"
+
+...

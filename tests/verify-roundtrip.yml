@@ -1,0 +1,25 @@
+---
+
+- name: "Put an object"
+  ansible.builtin.command:
+    argv: ["{{ __v_rc }}", "object", "copy", "{{ __v_rc_dir }}/obj.txt", "{{ __v_alias }}/app-data/verify.txt"]
+  changed_when: false
+
+- name: "Get the object"
+  ansible.builtin.command:
+    argv: ["{{ __v_rc }}", "object", "show", "{{ __v_alias }}/app-data/verify.txt"]
+  register: __v_get
+  changed_when: false
+
+- name: "Assert the object content round-trips"
+  ansible.builtin.assert:
+    that:
+      - __v_get.stdout | trim == ('rustfs-verify-' ~ inventory_hostname)
+    quiet: true
+
+- name: "Delete the object"
+  ansible.builtin.command:
+    argv: ["{{ __v_rc }}", "object", "remove", "{{ __v_alias }}/app-data/verify.txt"]
+  changed_when: false
+
+...

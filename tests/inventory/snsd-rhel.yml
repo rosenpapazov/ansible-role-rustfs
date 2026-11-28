@@ -1,0 +1,16 @@
+---
+
+all:
+  vars:
+    harness_scenario: "snsd-rhel"
+    harness_net: 2
+    harness_image: "rustfs-test/rocky9"
+  children:
+    harness:
+      children:
+        rustfs:
+          hosts:
+            node1:
+              harness_index: 1
+
+...

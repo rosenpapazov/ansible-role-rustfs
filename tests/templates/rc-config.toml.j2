@@ -1,0 +1,14 @@
+schema_version = 1
+{% for a in __v_aliases %}
+
+[[aliases]]
+name = "{{ a.name }}"
+endpoint = "{{ a.endpoint }}"
+access_key = "{{ a.access_key }}"
+secret_key = "{{ a.secret_key }}"
+region = "us-east-1"
+{% if a.ca_bundle != '' %}
+ca_bundle = "{{ a.ca_bundle }}"
+insecure = false
+{% endif %}
+{% endfor %}
