@@ -1,0 +1,16 @@
+{{ ansible_managed | comment }}
+schema_version = 1
+
+[[aliases]]
+name = {{ rustfs_rc_alias | to_json }}
+endpoint = {{ '%s://%s:%s' | format(__rustfs_scheme, __rustfs_node_names[__rustfs_cluster_hosts[0]], rustfs_port) | to_json }}
+access_key = {{ __rustfs_access_key | to_json }}
+secret_key = {{ __rustfs_secret_key | to_json }}
+region = {{ rustfs_region | to_json }}
+anonymous = false
+signature = "v4"
+bucket_lookup = "auto"
+insecure = false
+{% if __rustfs_tls_ca_file != '' %}
+ca_bundle = {{ __rustfs_tls_ca_file | to_json }}
+{% endif %}

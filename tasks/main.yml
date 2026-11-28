@@ -1,0 +1,41 @@
+---
+
+- name: "Prerequisites"
+  tags:
+    - install
+    - config
+  ansible.builtin.include_tasks:
+    file: "prereq.yml"
+    apply:
+      tags:
+        - install
+        - config
+
+- name: "Installation"
+  tags:
+    - install
+  ansible.builtin.include_tasks:
+    file: "install.yml"
+    apply:
+      tags:
+        - install
+
+- name: "Configuration"
+  tags:
+    - config
+  ansible.builtin.include_tasks:
+    file: "config.yml"
+    apply:
+      tags:
+        - config
+
+- name: "Provisioning"
+  tags:
+    - config
+  ansible.builtin.include_tasks:
+    file: "provision.yml"
+    apply:
+      tags:
+        - config
+
+...

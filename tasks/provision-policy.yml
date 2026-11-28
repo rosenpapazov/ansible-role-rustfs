@@ -1,0 +1,92 @@
+---
+
+# Item: __rustfs_policy (name, document). `rc admin policy create` is an upsert, so it is only run when the policy
+# is missing (info exits 5) or when the stored document differs from the desired one.
+# Comparison: both documents are normalised first (single Action/Resource values become lists, Action/Resource/NotAction/
+# NotResource lists are sorted, statements are compared as an order-insensitive set of key-sorted JSON strings) so that
+# reordering of keys or of Action/Resource entries does not trigger a rewrite. Everything else (Condition, Principal)
+# is compared as-is; the order of the statements is not significant.
+
+- name: "Provision policy | Reset the loop scoped facts"
+  ansible.builtin.set_fact:
+    __rustfs_policy_diff: false
+
+- name: "Provision policy | Probe the policy {{ __rustfs_policy['name'] }}"
+  register: __rustfs_policy_probe
+  check_mode: false
+  changed_when: false
+  failed_when: __rustfs_policy_probe.rc not in [0, 5]
+  ansible.builtin.command:
+    argv:
+      - "{{ rustfs_rc_bin_path }}"
+      - "admin"
+      - "policy"
+      - "info"
+      - "{{ rustfs_rc_alias }}"
+      - "{{ __rustfs_policy['name'] }}"
+      - "--json"
+
+- name: "Provision policy | Compare the documents of {{ __rustfs_policy['name'] }}"
+  ansible.builtin.set_fact:
+    __rustfs_policy_diff: >-
+      {%- set current = (__rustfs_policy_probe.stdout | from_json)['policy']['policy'] if __rustfs_policy_probe.rc == 0 else {} -%}
+      {%- set norm = namespace(docs=[]) -%}
+      {%- for doc in [__rustfs_policy['document'], current] -%}
+      {%- set stmts = namespace(list=[]) -%}
+      {%- for stmt in doc['Statement'] | d([]) -%}
+      {%- set out = namespace(d={}) -%}
+      {%- for key, value in stmt.items() -%}
+      {%- if key in ['Action', 'NotAction', 'Resource', 'NotResource'] and value is string -%}
+      {%- set _ = out.d.update({key: [value]}) -%}
+      {%- elif key in ['Action', 'NotAction', 'Resource', 'NotResource'] -%}
+      {%- set _ = out.d.update({key: value | map('string') | sort | list}) -%}
+      {%- else -%}
+      {%- set _ = out.d.update({key: value}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = stmts.list.append(out.d | to_json(sort_keys=True)) -%}
+      {%- endfor -%}
+      {%- set _ = norm.docs.append([doc['Version'] | d(''), stmts.list | sort]) -%}
+      {%- endfor -%}
+      {{ __rustfs_policy_probe.rc == 5 or norm.docs[0] != norm.docs[1] }}
+
+- name: "Provision policy | Write the policy {{ __rustfs_policy['name'] }}"
+  when:
+    - __rustfs_policy_diff | bool
+    - not ansible_check_mode
+  block:
+    - name: "Provision policy | Create a temporary file for the document"
+      register: __rustfs_policy_tmp
+      changed_when: false
+      ansible.builtin.tempfile:
+        state: file
+        prefix: "rustfs-policy-"
+        suffix: ".json"
+
+    - name: "Provision policy | Write the document to the temporary file"
+      changed_when: false
+      ansible.builtin.copy:
+        dest: "{{ __rustfs_policy_tmp.path }}"
+        content: "{{ __rustfs_policy['document'] | to_json }}"
+        mode: 'u=rw,g=,o='
+
+    - name: "Provision policy | Create or update the policy {{ __rustfs_policy['name'] }}"
+      changed_when: true
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "admin"
+          - "policy"
+          - "create"
+          - "{{ rustfs_rc_alias }}"
+          - "{{ __rustfs_policy['name'] }}"
+          - "{{ __rustfs_policy_tmp.path }}"
+  always:
+    - name: "Provision policy | Remove the temporary file"
+      when: __rustfs_policy_tmp.path is defined
+      changed_when: false
+      ansible.builtin.file:
+        path: "{{ __rustfs_policy_tmp.path }}"
+        state: absent
+
+...

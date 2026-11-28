@@ -1,0 +1,171 @@
+---
+
+# Standalone validation of the per-item shape of rustfs_buckets, rustfs_policies, rustfs_groups, rustfs_users and
+# rustfs_service_accounts. It only reads the role variables (and `__rustfs_access_key` when already known), so it can be
+# included early. Policy and group names must not contain a comma because rc attaches several policies as a comma list.
+
+- name: "Validate provisioning | Collect the known names"
+  ansible.builtin.set_fact:
+    __rustfs_known_policies: >-
+      {{
+        ['readwrite', 'readonly', 'writeonly', 'diagnostics', 'consoleAdmin']
+        + (rustfs_policies | map(attribute='name') | list)
+      }}
+    __rustfs_known_groups: "{{ rustfs_groups | map(attribute='name') | list }}"
+    __rustfs_known_users: "{{ rustfs_users | map(attribute='access_key') | list }}"
+
+- name: "Validate provisioning | Check the buckets"
+  loop: "{{ rustfs_buckets }}"
+  loop_control:
+    loop_var: "__rustfs_validate_bucket"
+    label: "{{ __rustfs_validate_bucket['name'] | d('<missing name>') }}"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_validate_bucket['name'] is defined
+      - __rustfs_validate_bucket['name'] is string
+      - __rustfs_validate_bucket['name'] is match('^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$')
+      - "'..' not in __rustfs_validate_bucket['name']"
+      - __rustfs_validate_bucket['name'] is not match('^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$')
+      - >-
+        __rustfs_validate_bucket['quota'] | d('0') | string
+        is regex('(?i)^[0-9]+(\.[0-9]+)?\s*([KMGTPE]i?B?|B)?$')
+      - __rustfs_validate_bucket['anonymous'] | d('private') in ['private', 'public', 'download', 'upload']
+      - __rustfs_validate_bucket['tags'] | d({}) is mapping
+      - >-
+        not (__rustfs_validate_bucket['object_lock'] | d(false) | bool)
+        or __rustfs_validate_bucket['versioning'] | d(true) | bool
+    fail_msg: >-
+      Invalid rustfs_buckets item "{{ __rustfs_validate_bucket }}": name needs 3-63 lowercase letters, digits, hyphens or dots
+      (no "..", not an IP address); quota must look like "100G" or "512M"; anonymous must be one of
+      private, public, download, upload; tags must be a mapping; object_lock requires versioning (it is enabled by RustFS).
+
+- name: "Validate provisioning | Check for duplicate bucket names"
+  ansible.builtin.assert:
+    that:
+      - (rustfs_buckets | map(attribute='name') | list | unique | length) == (rustfs_buckets | length)
+    fail_msg: "Duplicate bucket names in rustfs_buckets."
+
+- name: "Validate provisioning | Check the policies"
+  loop: "{{ rustfs_policies }}"
+  loop_control:
+    loop_var: "__rustfs_validate_policy"
+    label: "{{ __rustfs_validate_policy['name'] | d('<missing name>') }}"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_validate_policy['name'] is defined
+      - __rustfs_validate_policy['name'] is string
+      - __rustfs_validate_policy['name'] is match('^[A-Za-z0-9_.@=+-]{1,128}$')
+      - __rustfs_validate_policy['document'] is defined
+      - __rustfs_validate_policy['document'] is mapping
+      - "'Version' in __rustfs_validate_policy['document']"
+      - "'Statement' in __rustfs_validate_policy['document']"
+      - __rustfs_validate_policy['document']['Statement'] is sequence
+      - __rustfs_validate_policy['document']['Statement'] is not string
+      - __rustfs_validate_policy['document']['Statement'] is not mapping
+      - __rustfs_validate_policy['document']['Statement'] | length > 0
+    fail_msg: >-
+      Invalid rustfs_policies item "{{ __rustfs_validate_policy['name'] | d('<missing name>') }}": name must match
+      [A-Za-z0-9_.@=+-] (no comma) and document must be a mapping with Version and a non-empty Statement list
+      (RustFS rejects a single Statement mapping).
+
+- name: "Validate provisioning | Check for duplicate and built-in policy names"
+  ansible.builtin.assert:
+    that:
+      - (rustfs_policies | map(attribute='name') | list | unique | length) == (rustfs_policies | length)
+      - (__rustfs_known_policies | unique | length) == (__rustfs_known_policies | length)
+    fail_msg: "Duplicate policy names in rustfs_policies, or a name that clashes with a built-in policy."
+
+- name: "Validate provisioning | Check the groups"
+  loop: "{{ rustfs_groups }}"
+  loop_control:
+    loop_var: "__rustfs_validate_group"
+    label: "{{ __rustfs_validate_group['name'] | d('<missing name>') }}"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_validate_group['name'] is defined
+      - __rustfs_validate_group['name'] is string
+      - __rustfs_validate_group['name'] is match('^[A-Za-z0-9_.@=+-]{1,128}$')
+      - __rustfs_validate_group['policies'] | d([]) is sequence
+      - __rustfs_validate_group['policies'] | d([]) is not string
+      - (__rustfs_validate_group['policies'] | d([]) | difference(__rustfs_known_policies) | length) == 0
+    fail_msg: >-
+      Invalid rustfs_groups item "{{ __rustfs_validate_group['name'] | d('<missing name>') }}": the name must match
+      [A-Za-z0-9_.@=+-] and policies must be a list of names from rustfs_policies or built-in policies
+      (readwrite, readonly, writeonly, diagnostics, consoleAdmin).
+
+- name: "Validate provisioning | Check for duplicate group names"
+  ansible.builtin.assert:
+    that:
+      - (__rustfs_known_groups | unique | length) == (__rustfs_known_groups | length)
+    fail_msg: "Duplicate group names in rustfs_groups."
+
+- name: "Validate provisioning | Check the users"
+  loop: "{{ rustfs_users }}"
+  loop_control:
+    loop_var: "__rustfs_validate_user"
+    label: "{{ __rustfs_validate_user['access_key'] | d('<missing access_key>') }}"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_validate_user['access_key'] is defined
+      - __rustfs_validate_user['access_key'] is string
+      - __rustfs_validate_user['access_key'] is match('^[A-Z0-9]{3,64}$')
+      - >-
+        __rustfs_validate_user['secret_key'] | d('auto') == 'auto'
+        or (
+          __rustfs_validate_user['secret_key'] | string | length >= 8
+          and __rustfs_validate_user['secret_key'] | string is not match('^-')
+        )
+      - __rustfs_validate_user['policies'] | d([]) is sequence
+      - __rustfs_validate_user['policies'] | d([]) is not string
+      - (__rustfs_validate_user['policies'] | d([]) | difference(__rustfs_known_policies) | length) == 0
+      - __rustfs_validate_user['groups'] | d([]) is sequence
+      - __rustfs_validate_user['groups'] | d([]) is not string
+      - (__rustfs_validate_user['groups'] | d([]) | difference(__rustfs_known_groups) | length) == 0
+    fail_msg: >-
+      Invalid rustfs_users item "{{ __rustfs_validate_user['access_key'] | d('<missing access_key>') }}": access_key must match
+      ^[A-Z0-9]{3,64}$, an explicit secret_key needs at least 8 characters and must not start with "-" ("auto" or omitted
+      generates one), policies must exist in rustfs_policies or be built-in, groups must exist in rustfs_groups.
+
+- name: "Validate provisioning | Check the service accounts"
+  loop: "{{ rustfs_service_accounts }}"
+  loop_control:
+    loop_var: "__rustfs_validate_sa"
+    label: "{{ __rustfs_validate_sa['access_key'] | d('<missing access_key>') }}"
+  ansible.builtin.assert:
+    that:
+      - __rustfs_validate_sa['access_key'] is defined
+      - __rustfs_validate_sa['access_key'] is string
+      - __rustfs_validate_sa['access_key'] is match('^[A-Z0-9]{3,64}$')
+      - >-
+        __rustfs_validate_sa['secret_key'] | d('auto') == 'auto'
+        or (
+          __rustfs_validate_sa['secret_key'] | string | length >= 8
+          and __rustfs_validate_sa['secret_key'] | string is not match('^-')
+        )
+      - >-
+        __rustfs_validate_sa['parent'] | d('') == ''
+        or __rustfs_validate_sa['parent'] in __rustfs_known_users
+        or __rustfs_access_key is not defined
+        or __rustfs_validate_sa['parent'] == __rustfs_access_key
+      - __rustfs_validate_sa['policy'] | d('') == '' or __rustfs_validate_sa['policy'] in __rustfs_known_policies
+      - >-
+        __rustfs_validate_sa['expiry'] | d('') == ''
+        or __rustfs_validate_sa['expiry'] | string is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$')
+    fail_msg: >-
+      Invalid rustfs_service_accounts item "{{ __rustfs_validate_sa['access_key'] | d('<missing access_key>') }}": access_key must
+      match ^[A-Z0-9]{3,64}$, an explicit secret_key needs at least 8 characters and must not start with "-", parent must be
+      a user from rustfs_users or the root access key, policy must exist in rustfs_policies or be built-in, expiry must be an
+      ISO 8601 timestamp such as 2027-12-31T00:00:00Z.
+
+- name: "Validate provisioning | Check for duplicate access keys"
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          (rustfs_users | map(attribute='access_key') | list)
+          + (rustfs_service_accounts | map(attribute='access_key') | list)
+        ) | unique | length
+        == (rustfs_users | length) + (rustfs_service_accounts | length)
+    fail_msg: "Duplicate access keys in rustfs_users and rustfs_service_accounts."
+
+...

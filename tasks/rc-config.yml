@@ -1,0 +1,23 @@
+---
+
+# Renders the rc configuration of root with a single alias. `rc alias set` is deliberately never used:
+# it is not idempotent and needs a ready cluster. The file holds the root credentials, hence the restrictive modes.
+
+- name: "Rc config | Create the rc configuration directory"
+  ansible.builtin.file:
+    path: "{{ rustfs_rc_config_dir }}"
+    state: directory
+    owner: "root"
+    group: "root"
+    mode: 'u=rwx,g=,o='
+
+- name: "Rc config | Render the rc configuration"
+  no_log: true
+  ansible.builtin.template:
+    src: "rc-config.toml.j2"
+    dest: "{{ rustfs_rc_config_dir }}/config.toml"
+    owner: "root"
+    group: "root"
+    mode: 'u=rw,g=,o='
+
+...

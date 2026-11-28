@@ -1,0 +1,59 @@
+---
+
+# Item: __rustfs_group (name, policies). `group add` creates an empty group; members are added by provision-user.yml.
+# `policy attach` REPLACES the policy set of the target (verified), so it is given the full comma separated list and
+# only run when the current set differs. Without `policies` the attached policies are left alone.
+
+- name: "Provision group | Reset the loop scoped facts"
+  ansible.builtin.set_fact:
+    __rustfs_group_policies: []
+
+- name: "Provision group | Probe the group {{ __rustfs_group['name'] }}"
+  register: __rustfs_group_probe
+  check_mode: false
+  changed_when: false
+  failed_when: __rustfs_group_probe.rc not in [0, 5]
+  ansible.builtin.command:
+    argv:
+      - "{{ rustfs_rc_bin_path }}"
+      - "admin"
+      - "group"
+      - "info"
+      - "{{ rustfs_rc_alias }}"
+      - "{{ __rustfs_group['name'] }}"
+      - "--json"
+
+- name: "Provision group | Create the group {{ __rustfs_group['name'] }}"
+  when: __rustfs_group_probe.rc == 5
+  changed_when: true
+  ansible.builtin.command:
+    argv:
+      - "{{ rustfs_rc_bin_path }}"
+      - "admin"
+      - "group"
+      - "add"
+      - "{{ rustfs_rc_alias }}"
+      - "{{ __rustfs_group['name'] }}"
+
+- name: "Provision group | Determine the attached policies of {{ __rustfs_group['name'] }}"
+  when: __rustfs_group_probe.rc == 0
+  ansible.builtin.set_fact:
+    __rustfs_group_policies: "{{ (__rustfs_group_probe.stdout | from_json)['policies'] | reject('match', '^$') | list }}"
+
+- name: "Provision group | Attach the policies to {{ __rustfs_group['name'] }}"
+  when:
+    - __rustfs_group['policies'] | d([]) | length > 0
+    - __rustfs_group['policies'] | sort != __rustfs_group_policies | sort
+  changed_when: true
+  ansible.builtin.command:
+    argv:
+      - "{{ rustfs_rc_bin_path }}"
+      - "admin"
+      - "policy"
+      - "attach"
+      - "{{ rustfs_rc_alias }}"
+      - "{{ __rustfs_group['policies'] | join(',') }}"
+      - "--group"
+      - "{{ __rustfs_group['name'] }}"
+
+...

@@ -1,0 +1,108 @@
+---
+
+# Provisions policies, groups, users, service accounts and buckets with rc. Runs once for the whole cluster:
+# the first play host drives it and delegates every rc call to the first cluster node (rc config and binary live there).
+# Check mode: read-only probes run, every write is skipped (command module), so nothing is reported as changed.
+
+# The leader is decided once, before anything can fail: ansible_play_hosts shrinks when a host fails, so evaluating
+# `ansible_play_hosts[0]` on every task would hand the work over to the next host half way through.
+- name: "Provision | Determine whether this host provisions the cluster"
+  ansible.builtin.set_fact:
+    __rustfs_provision_run: >-
+      {{
+        inventory_hostname == ansible_play_hosts[0]
+        and (
+          rustfs_buckets | length
+          + rustfs_policies | length
+          + rustfs_groups | length
+          + rustfs_users | length
+          + rustfs_service_accounts | length
+        ) > 0
+      }}
+
+- name: "Provision | Provision the cluster once"
+  when: __rustfs_provision_run | bool
+  block:
+    - name: "Provision | Validate the provisioning variables"
+      ansible.builtin.include_tasks: "validate-provisioning.yml"
+
+    - name: "Provision | Run rc on the first cluster node"
+      delegate_to: "{{ __rustfs_cluster_hosts[0] }}"
+      environment:
+        RC_CONFIG_DIR: "{{ rustfs_rc_config_dir }}"
+      block:
+        - name: "Provision | Check that the rc binary is installed"
+          register: __rustfs_rc_bin_stat
+          ansible.builtin.stat:
+            path: "{{ rustfs_rc_bin_path }}"
+
+        - name: "Provision | Configure rc"
+          ansible.builtin.include_tasks: "rc-config.yml"
+
+        - name: "Provision | Check that the rc configuration exists"
+          register: __rustfs_rc_config_stat
+          ansible.builtin.stat:
+            path: "{{ rustfs_rc_config_dir }}/config.toml"
+
+        - name: "Provision | Skip provisioning in check mode as rc is not configured yet"
+          when:
+            - ansible_check_mode
+            - not (__rustfs_rc_bin_stat.stat.exists and __rustfs_rc_config_stat.stat.exists)
+          ansible.builtin.debug:
+            msg: "rc is not installed or configured yet, provisioning is skipped in check mode"
+
+        - name: "Provision | Provision with rc"
+          when: not ansible_check_mode or (__rustfs_rc_bin_stat.stat.exists and __rustfs_rc_config_stat.stat.exists)
+          block:
+            - name: "Provision | Wait for the cluster to answer rc"
+              register: __rustfs_cluster_info
+              check_mode: false
+              changed_when: false
+              retries: "{{ rustfs_ready_retries | int }}"
+              delay: "{{ rustfs_ready_delay | int }}"
+              until: __rustfs_cluster_info.rc == 0
+              ansible.builtin.command:
+                argv:
+                  - "{{ rustfs_rc_bin_path }}"
+                  - "admin"
+                  - "info"
+                  - "cluster"
+                  - "{{ rustfs_rc_alias }}"
+                  - "--json"
+
+            - name: "Provision | Provision policies"
+              loop: "{{ rustfs_policies }}"
+              loop_control:
+                loop_var: "__rustfs_policy"
+                label: "{{ __rustfs_policy['name'] }}"
+              ansible.builtin.include_tasks: "provision-policy.yml"
+
+            - name: "Provision | Provision groups"
+              loop: "{{ rustfs_groups }}"
+              loop_control:
+                loop_var: "__rustfs_group"
+                label: "{{ __rustfs_group['name'] }}"
+              ansible.builtin.include_tasks: "provision-group.yml"
+
+            - name: "Provision | Provision users"
+              loop: "{{ rustfs_users }}"
+              loop_control:
+                loop_var: "__rustfs_user"
+                label: "{{ __rustfs_user['access_key'] }}"
+              ansible.builtin.include_tasks: "provision-user.yml"
+
+            - name: "Provision | Provision service accounts"
+              loop: "{{ rustfs_service_accounts }}"
+              loop_control:
+                loop_var: "__rustfs_service_account"
+                label: "{{ __rustfs_service_account['access_key'] }}"
+              ansible.builtin.include_tasks: "provision-service-account.yml"
+
+            - name: "Provision | Provision buckets"
+              loop: "{{ rustfs_buckets }}"
+              loop_control:
+                loop_var: "__rustfs_bucket"
+                label: "{{ __rustfs_bucket['name'] }}"
+              ansible.builtin.include_tasks: "provision-bucket.yml"
+
+...

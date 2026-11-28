@@ -1,0 +1,109 @@
+---
+
+# Item: __rustfs_user (access_key, secret_key, policies, groups). Users are CREATE-ONLY: `user add` silently resets the
+# password of an existing user, so it only runs when `user info` exits 5. Policies (replace semantics, see
+# provision-group.yml) and group memberships are reconciled afterwards; extra memberships are never removed.
+# The secret can only be passed as a positional argument (rc offers no env var or file for `user add`), so it is
+# briefly visible in the process list of the first cluster node.
+
+- name: "Provision user | Reset the loop scoped facts"
+  no_log: true
+  ansible.builtin.set_fact:
+    __rustfs_user_secret: ""
+    __rustfs_user_policies: []
+    __rustfs_user_groups: []
+
+- name: "Provision user | Probe the user {{ __rustfs_user['access_key'] }}"
+  register: __rustfs_user_probe
+  check_mode: false
+  changed_when: false
+  failed_when: __rustfs_user_probe.rc not in [0, 5]
+  ansible.builtin.command:
+    argv:
+      - "{{ rustfs_rc_bin_path }}"
+      - "admin"
+      - "user"
+      - "info"
+      - "{{ rustfs_rc_alias }}"
+      - "{{ __rustfs_user['access_key'] }}"
+      - "--json"
+
+- name: "Provision user | Create the user {{ __rustfs_user['access_key'] }}"
+  when:
+    - __rustfs_user_probe.rc == 5
+    - not ansible_check_mode
+  block:
+    - name: "Provision user | Use the explicit secret of {{ __rustfs_user['access_key'] }}"
+      when: __rustfs_user['secret_key'] | d('auto') != 'auto'
+      no_log: true
+      ansible.builtin.set_fact:
+        __rustfs_user_secret: "{{ __rustfs_user['secret_key'] | string }}"
+
+    - name: "Provision user | Get or generate the secret of {{ __rustfs_user['access_key'] }}"
+      when: __rustfs_user['secret_key'] | d('auto') == 'auto'
+      ansible.builtin.include_tasks: "set-passwords.yml"
+      vars:
+        __rustfs_secret_application: "rustfs_user_{{ __rustfs_user['access_key'] }}"
+        __rustfs_secret_length: 40
+        __rustfs_secret_chars:
+          - "ascii_letters"
+          - "digits"
+
+    - name: "Provision user | Take the generated secret of {{ __rustfs_user['access_key'] }}"
+      when: __rustfs_user['secret_key'] | d('auto') == 'auto'
+      no_log: true
+      ansible.builtin.set_fact:
+        __rustfs_user_secret: "{{ __rustfs_secret_value }}"
+
+    - name: "Provision user | Add the user {{ __rustfs_user['access_key'] }}"
+      no_log: true
+      changed_when: true
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "admin"
+          - "user"
+          - "add"
+          - "{{ rustfs_rc_alias }}"
+          - "{{ __rustfs_user['access_key'] }}"
+          - "{{ __rustfs_user_secret }}"
+
+- name: "Provision user | Determine the current policies and groups of {{ __rustfs_user['access_key'] }}"
+  when: __rustfs_user_probe.rc == 0
+  ansible.builtin.set_fact:
+    __rustfs_user_policies: "{{ (__rustfs_user_probe.stdout | from_json)['policies'] | reject('match', '^$') | list }}"
+    __rustfs_user_groups: "{{ (__rustfs_user_probe.stdout | from_json)['memberOf'] | list }}"
+
+- name: "Provision user | Attach the policies to {{ __rustfs_user['access_key'] }}"
+  when:
+    - __rustfs_user['policies'] | d([]) | length > 0
+    - __rustfs_user['policies'] | sort != __rustfs_user_policies | sort
+  changed_when: true
+  ansible.builtin.command:
+    argv:
+      - "{{ rustfs_rc_bin_path }}"
+      - "admin"
+      - "policy"
+      - "attach"
+      - "{{ rustfs_rc_alias }}"
+      - "{{ __rustfs_user['policies'] | join(',') }}"
+      - "--user"
+      - "{{ __rustfs_user['access_key'] }}"
+
+- name: "Provision user | Add {{ __rustfs_user['access_key'] }} to the missing groups"
+  loop: "{{ __rustfs_user['groups'] | d([]) | difference(__rustfs_user_groups) }}"
+  loop_control:
+    loop_var: "__rustfs_user_group"
+    label: "{{ __rustfs_user_group }}"
+  changed_when: true
+  ansible.builtin.command:
+    argv:
+      - "{{ rustfs_rc_bin_path }}"
+      - "admin"
+      - "group"
+      - "add-members"
+      - "{{ rustfs_rc_alias }}"
+      - "{{ __rustfs_user_group }}"
+      - "{{ __rustfs_user['access_key'] }}"
+
+...

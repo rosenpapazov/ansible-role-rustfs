@@ -1,0 +1,152 @@
+---
+
+# Item: __rustfs_bucket (name, quota, versioning, object_lock, anonymous, tags). Every setting is probed and only
+# changed when it differs, so repeated runs report no changes.
+# - object_lock is only applied at creation (`--with-lock`); RustFS then also enables versioning. For an existing
+#   bucket `bucket create --ignore-existing --with-lock` verifies the lock and fails loudly if it is missing.
+# - quota: "0" or omitted keeps the current quota. The size is converted to bytes with human_to_bytes (M default unit).
+# - versioning: true enables, false suspends an enabled bucket; omitted leaves it alone.
+# - tags: `tag set` replaces the whole tag set (verified), so the tags are compared as a whole; omitted or empty leaves them alone.
+# - anonymous: probed with `rc bucket anonymous get --json`; omitted leaves it alone.
+
+- name: "Provision bucket | Reset the loop scoped facts"
+  ansible.builtin.set_fact:
+    __rustfs_bucket_path: "{{ rustfs_rc_alias }}/{{ __rustfs_bucket['name'] }}"
+    __rustfs_bucket_quota_bytes: "{{ (__rustfs_bucket['quota'] | d('0') | string | human_to_bytes(default_unit='M', isbits=false)) | int }}"
+
+- name: "Provision bucket | Create the bucket {{ __rustfs_bucket['name'] }}"
+  register: __rustfs_bucket_create
+  changed_when: "'created successfully' in __rustfs_bucket_create.stdout"
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [rustfs_rc_bin_path, 'bucket', 'create', '--ignore-existing']
+        + (['--with-lock'] if __rustfs_bucket['object_lock'] | d(false) | bool else [])
+        + [__rustfs_bucket_path]
+      }}
+
+- name: "Provision bucket | Configure versioning of {{ __rustfs_bucket['name'] }}"
+  when: __rustfs_bucket['versioning'] is defined
+  block:
+    - name: "Provision bucket | Probe the versioning of {{ __rustfs_bucket['name'] }}"
+      register: __rustfs_bucket_version_probe
+      check_mode: false
+      changed_when: false
+      failed_when: __rustfs_bucket_version_probe.rc not in [0, 5]
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "bucket"
+          - "version"
+          - "info"
+          - "--json"
+          - "{{ __rustfs_bucket_path }}"
+
+    - name: "Provision bucket | Set the versioning of {{ __rustfs_bucket['name'] }}"
+      when: >-
+        (__rustfs_bucket['versioning'] | bool)
+        != (__rustfs_bucket_version_probe.rc == 0 and (__rustfs_bucket_version_probe.stdout | from_json)['enabled'] is sameas true)
+      changed_when: true
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "bucket"
+          - "version"
+          - "{{ 'enable' if __rustfs_bucket['versioning'] | bool else 'suspend' }}"
+          - "{{ __rustfs_bucket_path }}"
+
+- name: "Provision bucket | Configure the quota of {{ __rustfs_bucket['name'] }}"
+  when: __rustfs_bucket_quota_bytes | int > 0
+  block:
+    - name: "Provision bucket | Probe the quota of {{ __rustfs_bucket['name'] }}"
+      register: __rustfs_bucket_quota_probe
+      check_mode: false
+      changed_when: false
+      failed_when: __rustfs_bucket_quota_probe.rc not in [0, 5]
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "bucket"
+          - "quota"
+          - "info"
+          - "--json"
+          - "{{ __rustfs_bucket_path }}"
+
+    - name: "Provision bucket | Set the quota of {{ __rustfs_bucket['name'] }}"
+      when: >-
+        __rustfs_bucket_quota_probe.rc == 5
+        or ((__rustfs_bucket_quota_probe.stdout | from_json)['quota'] or 0) | int != __rustfs_bucket_quota_bytes | int
+      changed_when: true
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "bucket"
+          - "quota"
+          - "set"
+          - "{{ __rustfs_bucket_path }}"
+          - "{{ __rustfs_bucket_quota_bytes }}"
+
+- name: "Provision bucket | Configure anonymous access of {{ __rustfs_bucket['name'] }}"
+  when: __rustfs_bucket['anonymous'] is defined
+  block:
+    - name: "Provision bucket | Probe the anonymous access of {{ __rustfs_bucket['name'] }}"
+      register: __rustfs_bucket_anonymous_probe
+      check_mode: false
+      changed_when: false
+      failed_when: __rustfs_bucket_anonymous_probe.rc not in [0, 5]
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "bucket"
+          - "anonymous"
+          - "get"
+          - "--json"
+          - "{{ __rustfs_bucket_path }}"
+
+    - name: "Provision bucket | Set the anonymous access of {{ __rustfs_bucket['name'] }}"
+      when: >-
+        __rustfs_bucket_anonymous_probe.rc == 5
+        or (__rustfs_bucket_anonymous_probe.stdout | from_json)['permission'] != __rustfs_bucket['anonymous']
+      changed_when: true
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "bucket"
+          - "anonymous"
+          - "set"
+          - "{{ __rustfs_bucket['anonymous'] }}"
+          - "{{ __rustfs_bucket_path }}"
+
+- name: "Provision bucket | Configure the tags of {{ __rustfs_bucket['name'] }}"
+  when: __rustfs_bucket['tags'] | d({}) | length > 0
+  block:
+    - name: "Provision bucket | Probe the tags of {{ __rustfs_bucket['name'] }}"
+      register: __rustfs_bucket_tags_probe
+      check_mode: false
+      changed_when: false
+      # A bucket without any tag makes `tag list` exit 1 ("Failed to get tags"), which is not an error here
+      failed_when: >-
+        __rustfs_bucket_tags_probe.rc not in [0, 1, 5]
+        or (__rustfs_bucket_tags_probe.rc == 1 and 'Failed to get tags' not in __rustfs_bucket_tags_probe.stderr)
+      ansible.builtin.command:
+        argv:
+          - "{{ rustfs_rc_bin_path }}"
+          - "tag"
+          - "list"
+          - "--json"
+          - "{{ __rustfs_bucket_path }}"
+
+    - name: "Provision bucket | Set the tags of {{ __rustfs_bucket['name'] }}"
+      when: >-
+        __rustfs_bucket_tags_probe.rc != 0
+        or (__rustfs_bucket_tags_probe.stdout | from_json)['tags'] | d({}) | dictsort | map('join', '=') | list
+        != __rustfs_bucket['tags'] | dictsort | map('join', '=') | list
+      changed_when: true
+      ansible.builtin.command:
+        argv: >-
+          {{
+            [rustfs_rc_bin_path, 'tag', 'set', __rustfs_bucket_path, '-t']
+            + (__rustfs_bucket['tags'] | dictsort | map('join', '=') | list)
+          }}
+
+...
