@@ -1,0 +1,18 @@
+---
+
+# tests/verify.yml does not gather facts, but rustfs_node_address is derived from them in this scenario
+- name: "Gather the network facts of the RustFS node"
+  hosts: "rustfs"
+  gather_facts: false
+  tasks:
+    - name: "Gather the network facts"
+      ansible.builtin.setup:
+        gather_subset:
+          - "!all"
+          - "network"
+
+# The checks are shared with the local podman harness
+- name: "Verify"
+  ansible.builtin.import_playbook: "../../tests/verify.yml"
+
+...

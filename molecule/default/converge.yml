@@ -1,0 +1,9 @@
+---
+
+- name: "Converge"
+  hosts: "rustfs"
+  gather_facts: true
+  roles:
+    - role: "rosenpapazov.rustfs"
+
+...

@@ -1,0 +1,24 @@
+---
+
+- name: "Prepare the RustFS test container"
+  hosts: "rustfs"
+  gather_facts: false
+  tasks:
+    - name: "Wait until systemd has finished booting"
+      ansible.builtin.command:
+        argv: ["systemctl", "is-system-running", "--wait"]
+      register: __prepare_systemd
+      changed_when: false
+      failed_when: __prepare_systemd.stdout not in ['running', 'degraded']
+
+    - name: "Write a minimal /etc/hosts"
+      ansible.builtin.copy:
+        content: |
+          127.0.0.1 localhost
+          ::1 localhost ip6-localhost
+        dest: "/etc/hosts"
+        owner: "root"
+        group: "root"
+        mode: 'u=rw,g=r,o=r'
+
+...
