@@ -5,7 +5,25 @@ name: "CI"
   push:
     branches:
       - "main"
+    paths:
+      - "**"
+      # Documentation and repository tooling do not affect the role
+      - "!**/README.md"
+      - "!CHANGELOG.md"
+      - "!.github/**"
+      # ... except the CI definition itself, so changes to it are still tested
+      - ".github/workflows/ci.yml"
+      - ".github/requirements-ci.txt"
   pull_request:
+    paths:
+      - "**"
+      # Documentation and repository tooling do not affect the role
+      - "!**/README.md"
+      - "!CHANGELOG.md"
+      - "!.github/**"
+      # ... except the CI definition itself, so changes to it are still tested
+      - ".github/workflows/ci.yml"
+      - ".github/requirements-ci.txt"
   workflow_dispatch:
 
 permissions:
