@@ -5,6 +5,8 @@ and the role uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-28
+
 First public release as `rosenpapazov.rustfs` on Ansible Galaxy.
 
 ### Added
@@ -19,8 +21,12 @@ First public release as `rosenpapazov.rustfs` on Ansible Galaxy.
 - Argument specification for all variables.
 - Molecule scenario (podman) for Ubuntu 22.04, 24.04, 26.04 and Rocky Linux 9 and 10, run in GitHub Actions.
 - Release workflow that imports tagged versions into Ansible Galaxy.
+- Authenticated GitHub API calls in CI (`GITHUB_TOKEN` passed to `rustfs_github_token`).
 
 ### Removed
 
 - The load balancer integration (HAProxy, nginx, keepalived) of the internal predecessor of this role. Put any load balancer in
   front of the nodes instead, see the README.
+
+[Unreleased]: https://github.com/rosenpapazov/ansible-role-rustfs/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/rosenpapazov/ansible-role-rustfs/releases/tag/v1.0.0
